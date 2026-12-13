@@ -2,6 +2,14 @@
 mod audio;
 
 use serde::Serialize;
+use tauri::Emitter;
+use tauri_plugin_global_shortcut::{
+    Code,
+    GlobalShortcutExt,
+    Modifiers,
+    Shortcut,
+    ShortcutState,
+};
 
 use audio::AudioState;
 
@@ -24,14 +32,37 @@ fn get_runtime_info() -> RuntimeInfo {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let push_to_talk = Shortcut::new(
+        Some(Modifiers::CONTROL | Modifiers::SHIFT),
+        Code::Space,
+    );
+
+    let handler_shortcut = push_to_talk;
+
     tauri::Builder::default()
         .manage(AudioState::default())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, shortcut, event| {
+                    if shortcut == &handler_shortcut {
+                        let state = match event.state() {
+                            ShortcutState::Pressed => "pressed",
+                            ShortcutState::Released => "released",
+                        };
+
+                        if let Err(error) = app.emit("push-to-talk", state) {
+                            eprintln!("Failed to emit push-to-talk event: {error}");
+                        }
+                    }
+                })
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
             audio::start_microphone,
             audio::stop_microphone
         ])
-        .setup(|app| {
+        .setup(move |app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -39,6 +70,8 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            app.global_shortcut().register(push_to_talk)?;
 
             Ok(())
         })
