@@ -1,15 +1,9 @@
-
 mod audio;
-
+pub mod audio_processing;
+mod credentials;
 use serde::Serialize;
 use tauri::Emitter;
-use tauri_plugin_global_shortcut::{
-    Code,
-    GlobalShortcutExt,
-    Modifiers,
-    Shortcut,
-    ShortcutState,
-};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use audio::AudioState;
 
@@ -32,10 +26,7 @@ fn get_runtime_info() -> RuntimeInfo {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let push_to_talk = Shortcut::new(
-        Some(Modifiers::CONTROL | Modifiers::SHIFT),
-        Code::Space,
-    );
+    let push_to_talk = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space);
 
     let handler_shortcut = push_to_talk;
 
@@ -60,7 +51,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
             audio::start_microphone,
-            audio::stop_microphone
+            audio::stop_microphone,
+            audio::get_last_capture_summary,
+            audio::export_last_capture_wav,
+            credentials::save_openai_api_key,
+            credentials::has_openai_api_key,
+            credentials::delete_openai_api_key
         ])
         .setup(move |app| {
             if cfg!(debug_assertions) {

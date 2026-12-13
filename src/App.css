@@ -816,3 +816,146 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+
+.capture-summary-card {
+  margin-top: 18px;
+  padding: 19px 21px;
+  border: 1px solid #34313d;
+  border-radius: 11px;
+  background: #19181f;
+}
+
+.summary-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.summary-header h3 {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: #e9e5ef;
+}
+
+.summary-success {
+  padding: 5px 8px;
+  border: 1px solid #385a47;
+  border-radius: 5px;
+  color: #88d4a9;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 8px;
+}
+
+.summary-grid {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.summary-metric {
+  min-width: 0;
+  padding: 12px;
+  border-radius: 7px;
+  background: #222128;
+}
+
+.summary-metric span {
+  display: block;
+  color: #898493;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 8px;
+  letter-spacing: 0.5px;
+}
+
+.summary-metric strong {
+  display: block;
+  margin-top: 8px;
+  color: #ded9e8;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.summary-metric strong.metric-warning {
+  color: #f0ac83;
+}
+
+.summary-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 15px;
+  color: #8bd4a8;
+  font-size: 9px;
+}
+
+.summary-warning {
+  margin-top: 15px;
+  padding: 10px;
+  border-radius: 6px;
+  background: #38272a;
+  color: #f1b6b6;
+  font-size: 10px;
+  line-height: 1.6;
+}
+.warning-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 11px 13px;
+  border: 1px solid #74603a;
+  border-radius: 7px;
+  background: #30291d;
+  color: #eac58a;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.export-wav-button {
+  padding: 7px 11px;
+  border: 1px solid #76639c;
+  border-radius: 6px;
+  background: #30283e;
+  color: #d5c6ff;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.export-wav-button:hover:not(:disabled) {
+  background: #403451;
+}
+
+.export-wav-button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.export-result {
+  margin-top: 15px;
+  padding: 11px;
+  border: 1px solid #385a47;
+  border-radius: 7px;
+  background: #1c2922;
+  color: #91d7aa;
+  font-size: 10px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.export-result code {
+  display: block;
+  margin-top: 5px;
+  color: #c4d9ca;
+  font-size: 10px;
+  user-select: text;
+}

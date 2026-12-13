@@ -1,5 +1,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import './App.css'
@@ -22,7 +23,22 @@ type AudioLevelEvent = {
   peak: number
 }
 
+
+type AudioCaptureSummary = {
+  inputSampleRate: number
+  outputSampleRate: number
+  inputChannels: number
+  outputChannels: number
+  inputFrameCount: number
+  outputSampleCount: number
+  pcmBytes: number
+  durationMs: number
+  droppedFrames: number
+  truncated: boolean
+}
+
 type CaptureSource = 'manual' | 'shortcut'
+type AppView = 'dictation' | 'settings'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -51,7 +67,8 @@ function MicrophoneIcon({ size = 28 }: { size?: number }) {
 function App() {
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null)
   const [bridgeError, setBridgeError] = useState<string | null>(null)
-
+  const [captureSummary, setCaptureSummary] =
+    useState<AudioCaptureSummary | null>(null)
   const [micActive, setMicActive] = useState(false)
   const [micStarting, setMicStarting] = useState(false)
   const [micDevice, setMicDevice] = useState<AudioDeviceInfo | null>(null)
@@ -63,9 +80,26 @@ function App() {
 
   const captureSourceRef = useRef<CaptureSource | null>(null)
   const commandQueueRef = useRef<Promise<void>>(Promise.resolve())
-
+  const [micWarning, setMicWarning] = useState<string | null>(null)
+  const [audioXrunCount, setAudioXrunCount] = useState(0)
   const shortcutActiveRef = useRef(false)
   const shortcutToggleVersionRef = useRef(0)
+
+
+  const [isExportingWav, setIsExportingWav] = useState(false)
+  const [exportedWavPath, setExportedWavPath] =
+    useState<string | null>(null)
+  const [wavExportError, setWavExportError] =
+    useState<string | null>(null)
+
+  const [currentView, setCurrentView] = useState<AppView>('dictation')
+  const [apiKeyConfigured, setApiKeyConfigured] = useState<boolean | null>(null)
+  const [apiKeyInput, setApiKeyInput] = useState('')
+  const [showApiKey, setShowApiKey] = useState(false)
+  const [isSavingApiKey, setIsSavingApiKey] = useState(false)
+  const [isRemovingApiKey, setIsRemovingApiKey] = useState(false)
+  const [apiKeyError, setApiKeyError] = useState<string | null>(null)
+  const [apiKeyNotice, setApiKeyNotice] = useState<string | null>(null)
 
   // Serialize native microphone commands to prevent start/stop races.
   const enqueueCaptureCommand = useCallback(
@@ -79,14 +113,19 @@ function App() {
   )
 
   const startCapture = useCallback(
+
     (source: CaptureSource) => {
       enqueueCaptureCommand(async () => {
         if (captureSourceRef.current !== null) return
 
         setMicStarting(true)
         setMicError(null)
-
+        setMicWarning(null)
+        setAudioXrunCount(0)
+        setExportedWavPath(null)
+        setWavExportError(null)
         try {
+          setCaptureSummary(null)
           const device = await invoke<AudioDeviceInfo>('start_microphone')
 
           captureSourceRef.current = source
@@ -115,7 +154,11 @@ function App() {
         setMicStarting(true)
 
         try {
-          await invoke('stop_microphone')
+          const summary = await invoke<AudioCaptureSummary>(
+            'stop_microphone',
+          )
+
+          setCaptureSummary(summary)
 
           captureSourceRef.current = null
           setCaptureSource(null)
@@ -132,6 +175,70 @@ function App() {
     [enqueueCaptureCommand],
   )
 
+
+  const exportLastCaptureWav = async () => {
+    if (isExportingWav) return
+
+    setIsExportingWav(true)
+    setWavExportError(null)
+    setExportedWavPath(null)
+
+    try {
+      const path = await invoke<string>('export_last_capture_wav')
+      setExportedWavPath(path)
+    } catch (error) {
+      setWavExportError(errorMessage(error))
+    } finally {
+      setIsExportingWav(false)
+    }
+  }
+
+  const saveApiKey = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+
+    const apiKey = apiKeyInput.trim()
+    if (!apiKey) {
+      setApiKeyError('Enter your OpenAI API key first.')
+      setApiKeyNotice(null)
+      return
+    }
+
+    setIsSavingApiKey(true)
+    setApiKeyError(null)
+    setApiKeyNotice(null)
+
+    try {
+      await invoke('save_openai_api_key', { apiKey })
+      setApiKeyConfigured(true)
+      setApiKeyInput('')
+      setShowApiKey(false)
+      setApiKeyNotice('API key saved securely on this device.')
+    } catch (error) {
+      setApiKeyError(errorMessage(error))
+    } finally {
+      setIsSavingApiKey(false)
+    }
+  }
+
+  const removeApiKey = async () => {
+    if (isRemovingApiKey) return
+
+    setIsRemovingApiKey(true)
+    setApiKeyError(null)
+    setApiKeyNotice(null)
+
+    try {
+      await invoke('delete_openai_api_key')
+      setApiKeyConfigured(false)
+      setApiKeyInput('')
+      setShowApiKey(false)
+      setApiKeyNotice('Saved API key removed from this device.')
+    } catch (error) {
+      setApiKeyError(errorMessage(error))
+    } finally {
+      setIsRemovingApiKey(false)
+    }
+  }
 
   const toggleShortcutCapture = useCallback(() => {
     const shouldStart = !shortcutActiveRef.current
@@ -185,6 +292,23 @@ function App() {
     }
   }, [])
 
+  // Read only whether a key exists. The secret itself stays in the native credential store.
+  useEffect(() => {
+    let cancelled = false
+
+    invoke<boolean>('has_openai_api_key')
+      .then((configured) => {
+        if (!cancelled) setApiKeyConfigured(configured)
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setApiKeyError(errorMessage(error))
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   // Subscribe to microphone levels, microphone errors and native PTT events.
   useEffect(() => {
     let disposed = false
@@ -208,6 +332,22 @@ function App() {
             if (disposed || event.payload !== 'pressed') return
 
             toggleShortcutCapture()
+          }),
+          listen<string>('audio-xrun', () => {
+            if (disposed) return
+
+            setAudioXrunCount((count) => count + 1)
+            setMicWarning(
+              'Windows audio driver reported a buffer xrun. A brief audio glitch may have occurred.'
+            )
+          }),
+
+          listen<string>('audio-realtime-warning', (event) => {
+            if (disposed) return
+
+            setMicWarning(
+              `Windows did not grant higher-priority audio scheduling: ${event.payload}`
+            )
           }),
         ])
 
@@ -266,11 +406,49 @@ function App() {
 
         <div className="sidebar-label">WORKSPACE</div>
 
-        <div className="nav-item active">
+        <button
+          className={`nav-item ${currentView === 'dictation' ? 'active' : ''}`}
+          type="button"
+          onClick={() => setCurrentView('dictation')}
+          aria-current={currentView === 'dictation' ? 'page' : undefined}
+          style={{
+            width: '100%',
+            border: 0,
+            appearance: 'none',
+            color: 'inherit',
+            textAlign: 'left',
+            display: 'flex',
+            alignItems: 'center',
+            font: 'inherit',
+            cursor: 'pointer',
+          }}
+        >
           <span className="nav-symbol">◉</span>
           <span>Dictation</span>
           <span className="nav-indicator" />
-        </div>
+        </button>
+
+        <button
+          className={`nav-item ${currentView === 'settings' ? 'active' : ''}`}
+          type="button"
+          onClick={() => setCurrentView('settings')}
+          aria-current={currentView === 'settings' ? 'page' : undefined}
+          style={{
+            width: '100%',
+            border: 0,
+            appearance: 'none',
+            color: 'inherit',
+            textAlign: 'left',
+            display: 'flex',
+            alignItems: 'center',
+            font: 'inherit',
+            cursor: 'pointer',
+          }}
+        >
+          <span className="nav-symbol" aria-hidden="true">⚙</span>
+          <span>Settings</span>
+          <span className="nav-indicator" />
+        </button>
 
         <div className="sidebar-bottom">
           <div className="privacy-card">
@@ -296,7 +474,7 @@ function App() {
       <main className="main-content">
         <header className="topbar">
           <div className="breadcrumb">
-            WORKSPACE <span>/</span> DICTATION
+            WORKSPACE <span>/</span> {currentView === 'settings' ? 'SETTINGS' : 'DICTATION'}
           </div>
 
           <div className="topbar-right">
@@ -309,7 +487,181 @@ function App() {
         </header>
 
         <div className="workspace">
-          <section className="page-intro">
+          {currentView === 'settings' ? (
+            <>
+              <section className="page-intro">
+                <div className="eyebrow">
+                  <span className="eyebrow-line" />
+                  VOX CONFIGURATION
+                </div>
+
+                <h1>
+                  Your account.
+                  <br />
+                  <span>Your credentials.</span>
+                </h1>
+
+                <p>
+                  Connect your OpenAI account to enable speech transcription.
+                  Your API key is stored locally on this Windows device.
+                </p>
+              </section>
+
+              <section className="transcript-card" style={{ maxWidth: 760 }}>
+                <div className="transcript-header">
+                  <div>
+                    <span className="panel-label">TRANSCRIPTION PROVIDER</span>
+                    <h3>OpenAI API key</h3>
+                  </div>
+                  <span className="coming-soon">
+                    {apiKeyConfigured === null
+                      ? 'CHECKING'
+                      : apiKeyConfigured
+                        ? 'KEY CONFIGURED'
+                        : 'SETUP REQUIRED'}
+                  </span>
+                </div>
+
+                <div style={{ display: 'grid', gap: 18 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 12,
+                      padding: 14,
+                      borderRadius: 12,
+                      background: 'rgba(255,255,255,0.035)',
+                      border: '1px solid rgba(255,255,255,0.08)',
+                    }}
+                  >
+                    <span
+                      className={`status-dot ${apiKeyConfigured ? 'online' : 'offline'}`}
+                      style={{ marginTop: 5, flexShrink: 0 }}
+                    />
+                    <div>
+                      <strong style={{ display: 'block', marginBottom: 4 }}>
+                        {apiKeyConfigured === null
+                          ? 'Checking credential storage'
+                          : apiKeyConfigured
+                            ? 'OpenAI API key is saved'
+                            : 'No API key saved'}
+                      </strong>
+                      <span style={{ color: 'var(--muted-text, #9b9aaa)', fontSize: 13, lineHeight: 1.5 }}>
+                        {apiKeyConfigured
+                          ? 'Vox has a credential stored and can use it when the transcription connection is implemented.'
+                          : 'Add your API key below. Vox will not ask you to enter it again after it has been saved.'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <form onSubmit={(event) => void saveApiKey(event)} style={{ display: 'grid', gap: 10 }}>
+                    <label htmlFor="openai-api-key" style={{ fontSize: 13, fontWeight: 600 }}>
+                      Secret API key
+                    </label>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+                      <input
+                        id="openai-api-key"
+                        name="openai-api-key"
+                        type={showApiKey ? 'text' : 'password'}
+                        value={apiKeyInput}
+                        onChange={(event) => setApiKeyInput(event.target.value)}
+                        placeholder={apiKeyConfigured ? 'Enter a new key to replace the saved one' : 'Paste your OpenAI API key'}
+                        autoComplete="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        disabled={isSavingApiKey || isRemovingApiKey}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          padding: '13px 14px',
+                          borderRadius: 10,
+                          border: '1px solid rgba(255,255,255,0.14)',
+                          background: 'rgba(10,10,18,0.55)',
+                          color: 'inherit',
+                          font: 'inherit',
+                          outlineOffset: 2,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowApiKey((visible) => !visible)}
+                        disabled={isSavingApiKey || isRemovingApiKey}
+                        className="export-wav-button"
+                        style={{ minWidth: 76 }}
+                      >
+                        {showApiKey ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
+                      <button
+                        className="primary-button"
+                        type="submit"
+                        disabled={isSavingApiKey || isRemovingApiKey || !apiKeyInput.trim()}
+                      >
+                        {isSavingApiKey ? 'Saving securely…' : apiKeyConfigured ? 'Replace API key' : 'Save API key'}
+                      </button>
+
+                      {apiKeyConfigured && (
+                        <button
+                          className="export-wav-button"
+                          type="button"
+                          onClick={() => void removeApiKey()}
+                          disabled={isSavingApiKey || isRemovingApiKey}
+                        >
+                          {isRemovingApiKey ? 'Removing…' : 'Remove saved key'}
+                        </button>
+                      )}
+                    </div>
+                  </form>
+
+                  {apiKeyError && (
+                    <div className="error-banner" role="alert">
+                      <span>!</span>
+                      {apiKeyError}
+                    </div>
+                  )}
+
+                  {apiKeyNotice && (
+                    <div className="summary-footer" role="status">
+                      <span className="status-dot online" />
+                      {apiKeyNotice}
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      paddingTop: 14,
+                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      color: 'var(--muted-text, #9b9aaa)',
+                      fontSize: 12,
+                      lineHeight: 1.65,
+                    }}
+                  >
+                    <strong style={{ color: 'inherit' }}>Storage and privacy</strong>
+                    <p style={{ margin: '6px 0 0' }}>
+                      The key is stored using Windows Credential Manager. Vox does not
+                      display or retrieve the saved secret in the interface, and it is
+                      not stored in localStorage or a project file. The native Rust
+                      process will use it to authenticate directly with OpenAI when
+                      transcription is connected. Never commit an API key to GitHub.
+                    </p>
+                  </div>
+                </div>
+              </section>
+
+              <footer className="workspace-footer">
+                <span>
+                  {runtime
+                    ? `${runtime.appName} ${runtime.appVersion} · ${runtime.platform}`
+                    : 'Vox desktop · Initial development'}
+                </span>
+                <span>BUILT FOR THE FLOW OF THOUGHT</span>
+              </footer>
+            </>
+          ) : (
+            <>
+              <section className="page-intro">
             <div className="eyebrow">
               <span className="eyebrow-line" />
               YOUR VOICE WORKSPACE
@@ -356,7 +708,7 @@ function App() {
 
               <p className="studio-description">
                 {captureSource === 'shortcut'
-                  ? 'Push-to-talk is active. Release the shortcut to stop.'
+                  ? 'Dictation is active. Press the shortcut again to stop.'
                   : isListening
                     ? 'Speak naturally. Press the shortcut again when you are done.'
                     : 'Start a microphone test or tap your shortcut to begin.'}
@@ -465,7 +817,101 @@ function App() {
               </div>
             </aside>
           </section>
+          {captureSummary && (
+            <section className="capture-summary-card">
+              <div className="summary-header">
+                <div>
+                  <span className="panel-label">CAPTURE ANALYSIS</span>
+                  <h3>Recording processed</h3>
+                </div>
 
+                <div className="summary-actions">
+                  <button
+                    className="export-wav-button"
+                    type="button"
+                    onClick={() => void exportLastCaptureWav()}
+                    disabled={isExportingWav}
+                  >
+                    {isExportingWav ? 'Exporting...' : '↓ Export WAV'}
+                  </button>
+
+                  <span className="summary-success">
+                    PROCESSING COMPLETE
+                  </span>
+                </div>
+              </div>
+
+              {exportedWavPath && (
+                <div className="export-result">
+                  WAV exported successfully:
+                  <code>{exportedWavPath}</code>
+                </div>
+              )}
+
+              {wavExportError && (
+                <div className="summary-warning">
+                  WAV export failed: {wavExportError}
+                </div>
+              )}
+
+              <div className="summary-grid">
+                <div className="summary-metric">
+                  <span>DURATION</span>
+                  <strong>
+                    {(captureSummary.durationMs / 1000).toFixed(2)}s
+                  </strong>
+                </div>
+
+                <div className="summary-metric">
+                  <span>INPUT FORMAT</span>
+                  <strong>
+                    {(captureSummary.inputSampleRate / 1000).toFixed(1)} kHz
+                    · {captureSummary.inputChannels} ch
+                  </strong>
+                </div>
+
+                <div className="summary-metric">
+                  <span>OUTPUT FORMAT</span>
+                  <strong>24 kHz · Mono · PCM16</strong>
+                </div>
+
+                <div className="summary-metric">
+                  <span>OUTPUT SAMPLES</span>
+                  <strong>
+                    {captureSummary.outputSampleCount.toLocaleString()}
+                  </strong>
+                </div>
+
+                <div className="summary-metric">
+                  <span>PAYLOAD SIZE</span>
+                  <strong>
+                    {(captureSummary.pcmBytes / 1024).toFixed(2)} KB
+                  </strong>
+                </div>
+
+                <div className="summary-metric">
+                  <span>DROPPED FRAMES</span>
+                  <strong className={captureSummary.droppedFrames > 0 ? 'metric-warning' : ''}>
+                    {captureSummary.droppedFrames.toLocaleString()}
+                  </strong>
+                </div>
+              </div>
+
+              {(captureSummary.truncated || captureSummary.droppedFrames > 0) && (
+                <div className="summary-warning">
+                  Audio capture was incomplete. Check the dropped frames and
+                  recording limit before using this recording for transcription.
+                </div>
+              )}
+
+              {!captureSummary.truncated && captureSummary.droppedFrames === 0 && (
+                <div className="summary-footer">
+                  <span className="status-dot online" />
+                  No buffer overflow detected.
+                </div>
+              )}
+            </section>
+          )}
           <section className="transcript-card">
             <div className="transcript-header">
               <div>
@@ -494,14 +940,23 @@ function App() {
             </div>
           )}
 
-          <footer className="workspace-footer">
-            <span>
-              {runtime
-                ? `${runtime.appName} ${runtime.appVersion} · ${runtime.platform}`
-                : 'Vox desktop · Initial development'}
-            </span>
-            <span>BUILT FOR THE FLOW OF THOUGHT</span>
-          </footer>
+          {micWarning && (
+            <div className="warning-banner">
+              <span>!</span>
+              {micWarning} ({audioXrunCount})
+            </div>
+          )}
+
+              <footer className="workspace-footer">
+                <span>
+                  {runtime
+                    ? `${runtime.appName} ${runtime.appVersion} · ${runtime.platform}`
+                    : 'Vox desktop · Initial development'}
+                </span>
+                <span>BUILT FOR THE FLOW OF THOUGHT</span>
+              </footer>
+            </>
+          )}
         </div>
       </main>
     </div>

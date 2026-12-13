@@ -97,7 +97,6 @@ P1 — Defer until after V1
 - Team collaboration
 - Meeting transcription
 
-Do not expand V1 with these features during the seven-day build.
 
 ============================================================
 3. TECHNOLOGY STACK
