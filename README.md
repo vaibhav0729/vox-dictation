@@ -1,62 +1,75 @@
-# Vox
+# React + TypeScript + Vite
 
-**Developer-focused desktop voice dictation for Windows.**
+This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
-Vox is a Windows-first desktop application that lets you dictate into the application you're already using. Hold a configurable global shortcut, speak naturally, release it, and insert the transcript at your cursor. Optional context-aware refinement helps format speech for development, email, general writing, and prompts.
+Currently, two official plugins are available:
 
-> Status: Planning / early development. Features described here are targets, not claims of completed functionality.
+- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
+- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
 
-## Product goals
+## React Compiler
 
-- Global push-to-talk dictation
-- Realtime speech transcription
-- Floating recording indicator and waveform
-- Developer-aware vocabulary and personal dictionary
-- Optional text refinement with raw transcript preserved
-- Native text insertion with clipboard fallback
-- Local dictation history and settings
-- BYOK transcription credentials
+The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
 
-## Planned technology
+## Expanding the ESLint configuration
 
-- Tauri 2, React, TypeScript
-- Rust native runtime
-- CPAL / WASAPI audio capture
-- WebSocket transcription provider
-- SQLite local persistence
-- Windows Credential Manager
-- Windows native Unicode text input
+If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
 
-## Repository layout
+```js
+export default defineConfig([
+  globalIgnores(['dist']),
+  {
+    files: ['**/*.{ts,tsx}'],
+    extends: [
+      // Other configs...
 
-```text
-vox-dictation/
-├── docs/
-│   └── VOX_PRODUCT_PLAN.txt
-├── README.md
-└── LICENSE
+      // Remove tseslint.configs.recommended and replace with this
+      tseslint.configs.recommendedTypeChecked,
+      // Alternatively, use this for stricter rules
+      tseslint.configs.strictTypeChecked,
+      // Optionally, add this for stylistic rules
+      tseslint.configs.stylisticTypeChecked,
+
+      // Other configs...
+    ],
+    languageOptions: {
+      parserOptions: {
+        project: ['./tsconfig.node.json', './tsconfig.app.json'],
+        tsconfigRootDir: import.meta.dirname,
+      },
+      // other options...
+    },
+  },
+])
+
 ```
 
-## Project plan
+You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
 
-See [`docs/VOX_PRODUCT_PLAN.txt`](docs/VOX_PRODUCT_PLAN.txt) for the product scope, architecture decisions, implementation sequence, testing strategy, privacy requirements, and release checklist.
+```js
+// eslint.config.js
+import reactX from 'eslint-plugin-react-x'
+import reactDom from 'eslint-plugin-react-dom'
 
-## Development status
+export default defineConfig([
+  globalIgnores(['dist']),
+  {
+    files: ['**/*.{ts,tsx}'],
+    extends: [
+      // Other configs...
+      // Enable lint rules for React
+      reactX.configs['recommended-typescript'],
+      // Enable lint rules for React DOM
+      reactDom.configs.recommended,
+    ],
+    languageOptions: {
+      parserOptions: {
+        project: ['./tsconfig.node.json', './tsconfig.app.json'],
+        tsconfigRootDir: import.meta.dirname,
+      },
+      // other options...
+    },
+  },
+])
 
-The first milestone is a technical spike proving the complete path:
-
-`Global shortcut -> microphone capture -> audio encoding -> transcription -> transcript`
-
-The project should not be described as production-ready until the Windows installer, native text insertion, error handling, and release checks have been verified.
-
-## Privacy principles
-
-- Microphone capture is explicit and user-controlled.
-- Raw audio is not persisted by default.
-- API credentials stay in the operating system credential store.
-- Transcript history is local and user-deletable.
-- No shared API key is bundled with the application.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+```
