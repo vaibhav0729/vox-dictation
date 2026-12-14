@@ -1,22 +1,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { CSSProperties, FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import DictationOverlay from './DictationOverlay'
 import './App.css'
-
-type RuntimeInfo = {
-  appName: string
-  appVersion: string
-  platform: string
-}
-
-type AudioDeviceInfo = {
-  deviceName: string
-  sampleRate: number
-  channels: number
-  sampleFormat: string
-}
 
 type AudioLevelEvent = {
   rms: number
@@ -35,10 +24,51 @@ type AudioCaptureSummary = {
   durationMs: number
   droppedFrames: number
   truncated: boolean
+  transcriptionError?: string | null
 }
 
 type CaptureSource = 'manual' | 'shortcut'
 type AppView = 'dictation' | 'settings'
+type TranscriptionStatus =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'finalizing'
+  | 'inserting'
+  | 'completed'
+  | 'cancelled'
+  | 'disconnected'
+  | 'error'
+
+type TranscriptionDeltaEvent = {
+  itemId?: string | null
+  delta: string
+}
+
+type TranscriptionCompletedEvent = {
+  itemId?: string | null
+  transcript: string
+}
+
+type TextInsertionResult = {
+  status: 'inserted' | 'copied' | 'error'
+  message: string
+}
+
+type ThemeMode = 'system' | 'light' | 'dark'
+
+function readThemeMode(): ThemeMode {
+  try {
+    const savedTheme = localStorage.getItem('vox.theme')
+    if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') {
+      return savedTheme
+    }
+  } catch {
+    // Keep the app usable when local storage is unavailable.
+  }
+
+  return 'system'
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -64,24 +94,49 @@ function MicrophoneIcon({ size = 28 }: { size?: number }) {
   )
 }
 
-function App() {
-  const [runtime, setRuntime] = useState<RuntimeInfo | null>(null)
-  const [bridgeError, setBridgeError] = useState<string | null>(null)
+function DictationIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" aria-hidden="true">
+      <path d="M12 3v18M7 8v8M17 7v10M3 10v4M21 9v6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function SettingsIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" aria-hidden="true">
+      <path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" stroke="currentColor" strokeWidth="1.7" />
+      <path d="m19.2 13.5 1.1.8-1.5 2.6-1.3-.5a7.7 7.7 0 0 1-1.5.9l-.2 1.4h-3l-.3-1.4a7.7 7.7 0 0 1-1.6-.7l-1.2.6-1.7-2.5 1.1-.9a7 7 0 0 1-.1-1.8l-1.1-.8 1.5-2.6 1.3.5a7.7 7.7 0 0 1 1.5-.9l.2-1.4h3l.3 1.4a7.7 7.7 0 0 1 1.6.7l1.2-.6 1.7 2.5-1.1.9a7 7 0 0 1 .1 1.8Z" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function ThemeIcon({ theme }: { theme: ThemeMode }) {
+  if (theme === 'light') {
+    return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4" stroke="currentColor" strokeWidth="1.7" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
+  }
+
+  if (theme === 'dark') {
+    return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true"><path d="M19.2 15.4A8 8 0 0 1 8.6 4.8 8 8 0 1 0 19.2 15.4Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" /></svg>
+  }
+
+  return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2" stroke="currentColor" strokeWidth="1.7" /><path d="M8 21h8m-4-4v4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
+}
+
+function MainApp() {
+  const [themeMode, setThemeMode] = useState<ThemeMode>(readThemeMode)
   const [captureSummary, setCaptureSummary] =
     useState<AudioCaptureSummary | null>(null)
   const [micActive, setMicActive] = useState(false)
   const [micStarting, setMicStarting] = useState(false)
-  const [micDevice, setMicDevice] = useState<AudioDeviceInfo | null>(null)
   const [micError, setMicError] = useState<string | null>(null)
   const [micLevel, setMicLevel] = useState(0)
 
   const [captureSource, setCaptureSource] = useState<CaptureSource | null>(null)
-  const [shortcutHeld, setShortcutHeld] = useState(false)
 
   const captureSourceRef = useRef<CaptureSource | null>(null)
   const commandQueueRef = useRef<Promise<void>>(Promise.resolve())
   const [micWarning, setMicWarning] = useState<string | null>(null)
-  const [audioXrunCount, setAudioXrunCount] = useState(0)
   const shortcutActiveRef = useRef(false)
   const shortcutToggleVersionRef = useRef(0)
 
@@ -100,6 +155,36 @@ function App() {
   const [isRemovingApiKey, setIsRemovingApiKey] = useState(false)
   const [apiKeyError, setApiKeyError] = useState<string | null>(null)
   const [apiKeyNotice, setApiKeyNotice] = useState<string | null>(null)
+  const [transcriptionStatus, setTranscriptionStatus] =
+    useState<TranscriptionStatus>('idle')
+  const [transcript, setTranscript] = useState('')
+  const [transcriptPartial, setTranscriptPartial] = useState('')
+  const [transcriptionError, setTranscriptionError] = useState<string | null>(null)
+  const [textInsertionResult, setTextInsertionResult] =
+    useState<TextInsertionResult | null>(null)
+  const [dictationSoundsEnabled, setDictationSoundsEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('vox.dictationSoundsEnabled') !== 'false'
+    } catch {
+      return true
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('vox.dictationSoundsEnabled', String(dictationSoundsEnabled))
+    } catch {
+      // Sound preference persistence is optional; keep the in-memory setting.
+    }
+  }, [dictationSoundsEnabled])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('vox.theme', themeMode)
+    } catch {
+      // Theme remains available for the current session if storage is blocked.
+    }
+  }, [themeMode])
 
   // Serialize native microphone commands to prevent start/stop races.
   const enqueueCaptureCommand = useCallback(
@@ -113,38 +198,93 @@ function App() {
   )
 
   const startCapture = useCallback(
-
     (source: CaptureSource) => {
       enqueueCaptureCommand(async () => {
         if (captureSourceRef.current !== null) return
 
+        if (apiKeyConfigured !== true) {
+          setMicError(
+            apiKeyConfigured === false
+              ? 'Add your OpenAI API key in Settings before starting dictation.'
+              : 'Vox is still checking whether an OpenAI API key is configured.',
+          )
+          if (apiKeyConfigured === false) setCurrentView('settings')
+          return
+        }
+
         setMicStarting(true)
         setMicError(null)
         setMicWarning(null)
-        setAudioXrunCount(0)
+        setTranscriptionError(null)
+        setTextInsertionResult(null)
+        setTranscriptionStatus('connecting')
+        setTranscript('')
+        setTranscriptPartial('')
         setExportedWavPath(null)
         setWavExportError(null)
+
+        let transcriptionStarted = false
+
         try {
           setCaptureSummary(null)
-          const device = await invoke<AudioDeviceInfo>('start_microphone')
+
+          // Show a non-activating indicator near the target caret/cursor while
+          // the Realtime session is being prepared.
+          try {
+            await invoke('show_dictation_overlay')
+          } catch (error) {
+            // The main dictation workflow must still work if the overlay fails,
+            // but surface the problem instead of silently hiding the indicator failure.
+            setMicWarning(`Floating dictation indicator unavailable: ${errorMessage(error)}`)
+          }
+
+          // Establish and configure the authenticated Realtime session first.
+          await invoke('start_transcription', { source })
+          transcriptionStarted = true
+          setTranscriptionStatus('connected')
+
+          // start_microphone attaches its processing worker to that session.
+          await invoke('start_microphone')
 
           captureSourceRef.current = source
           setCaptureSource(source)
-          setMicDevice(device)
           setMicActive(true)
+
+          void invoke('set_dictation_overlay_state', { state: 'listening' }).catch(() => undefined)
+          if (dictationSoundsEnabled) {
+            void invoke('play_dictation_sound', { kind: 'start' }).catch(() => undefined)
+          }
         } catch (error) {
+          if (transcriptionStarted) {
+            try {
+              await invoke('cancel_transcription')
+            } catch {
+              // Preserve the original startup error.
+            }
+          }
+          try {
+            await invoke('clear_text_insertion_target')
+          } catch {
+            // Preserve the original startup error.
+          }
+
+          setTranscriptionStatus('error')
           setMicError(errorMessage(error))
           setMicLevel(0)
+          void invoke('set_dictation_overlay_state', { state: 'error' }).catch(() => undefined)
+          setTimeout(() => {
+            void invoke('hide_dictation_overlay').catch(() => undefined)
+          }, 2600)
         } finally {
           setMicStarting(false)
         }
       })
     },
-    [enqueueCaptureCommand],
+    [apiKeyConfigured, dictationSoundsEnabled, enqueueCaptureCommand],
   )
 
   const stopCapture = useCallback(
-    (expectedSource?: CaptureSource) => {
+    (expectedSource?: CaptureSource, providerFailure?: 'error' | 'disconnected') => {
       enqueueCaptureCommand(async () => {
         const activeSource = captureSourceRef.current
 
@@ -154,27 +294,95 @@ function App() {
         setMicStarting(true)
 
         try {
-          const summary = await invoke<AudioCaptureSummary>(
-            'stop_microphone',
-          )
-
+          // Stop capture and join the audio worker first. This guarantees all
+          // queued PCM batches are handed to the Realtime sender before commit.
+          const summary = await invoke<AudioCaptureSummary>('stop_microphone')
           setCaptureSummary(summary)
 
           captureSourceRef.current = null
           setCaptureSource(null)
           setMicActive(false)
-          setMicDevice(null)
           setMicLevel(0)
+          shortcutActiveRef.current = false
+
+          if (providerFailure) {
+            const message = providerFailure === 'disconnected'
+              ? 'OpenAI Realtime disconnected. Recording stopped; the captured audio is available for WAV export.'
+              : 'OpenAI Realtime failed. Recording stopped; the captured audio is available for WAV export.'
+            setTranscriptionError(message)
+            setTranscriptionStatus(providerFailure)
+            void invoke('set_dictation_overlay_state', { state: 'error' }).catch(() => undefined)
+            setTimeout(() => {
+              void invoke('hide_dictation_overlay').catch(() => undefined)
+            }, 3000)
+            try {
+              await invoke('cancel_transcription')
+            } catch {
+              // The Realtime session may already have closed.
+            }
+            return
+          }
+
+          void invoke('set_dictation_overlay_state', { state: 'transcribing' }).catch(() => undefined)
+          if (dictationSoundsEnabled) {
+            void invoke('play_dictation_sound', { kind: 'stop' }).catch(() => undefined)
+          }
+
+          if (summary.transcriptionError) {
+            setTranscriptionError(summary.transcriptionError)
+            setTranscriptionStatus('error')
+            void invoke('set_dictation_overlay_state', { state: 'error' }).catch(() => undefined)
+            setTimeout(() => {
+              void invoke('hide_dictation_overlay').catch(() => undefined)
+            }, 3000)
+            try {
+              await invoke('cancel_transcription')
+            } catch {
+              // The Realtime session may already have closed.
+            }
+            return
+          }
+
+          setTranscriptionStatus('finalizing')
+          await invoke('commit_transcription')
         } catch (error) {
           setMicError(errorMessage(error))
+          setTranscriptionError(errorMessage(error))
+          setTranscriptionStatus('error')
+          void invoke('set_dictation_overlay_state', { state: 'error' }).catch(() => undefined)
+          setTimeout(() => {
+            void invoke('hide_dictation_overlay').catch(() => undefined)
+          }, 3000)
+          try {
+            await invoke('cancel_transcription')
+          } catch {
+            // The Realtime session may already have closed.
+          }
         } finally {
           setMicStarting(false)
         }
       })
     },
-    [enqueueCaptureCommand],
+    [dictationSoundsEnabled, enqueueCaptureCommand],
   )
 
+
+  const copyTranscriptToClipboard = async () => {
+    if (!transcript.trim()) return
+
+    try {
+      await invoke('copy_transcript_to_clipboard', { transcript })
+      setTextInsertionResult({
+        status: 'copied',
+        message: 'Transcript copied to the clipboard.'
+      })
+    } catch (error) {
+      setTextInsertionResult({
+        status: 'error',
+        message: errorMessage(error)
+      })
+    }
+  }
 
   const exportLastCaptureWav = async () => {
     if (isExportingWav) return
@@ -244,7 +452,6 @@ function App() {
     const shouldStart = !shortcutActiveRef.current
 
     shortcutActiveRef.current = shouldStart
-    setShortcutHeld(shouldStart)
 
     const version = ++shortcutToggleVersionRef.current
 
@@ -257,7 +464,6 @@ function App() {
 
         if (captureSourceRef.current !== 'shortcut') {
           shortcutActiveRef.current = false
-          setShortcutHeld(false)
         }
       })
     } else {
@@ -274,23 +480,6 @@ function App() {
       startCapture('manual')
     }
   }
-
-  // Read information from the native desktop runtime.
-  useEffect(() => {
-    let cancelled = false
-
-    invoke<RuntimeInfo>('get_runtime_info')
-      .then((info) => {
-        if (!cancelled) setRuntime(info)
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setBridgeError(errorMessage(error))
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   // Read only whether a key exists. The secret itself stays in the native credential store.
   useEffect(() => {
@@ -335,19 +524,42 @@ function App() {
           }),
           listen<string>('audio-xrun', () => {
             if (disposed) return
-
-            setAudioXrunCount((count) => count + 1)
             setMicWarning(
-              'Windows audio driver reported a buffer xrun. A brief audio glitch may have occurred.'
+              'The microphone briefly paused. Try again if any words are missing.'
             )
           }),
 
-          listen<string>('audio-realtime-warning', (event) => {
+          listen<TranscriptionDeltaEvent>('transcription-delta', (event) => {
             if (disposed) return
+            setTranscriptPartial((current) => current + event.payload.delta)
+          }),
 
-            setMicWarning(
-              `Windows did not grant higher-priority audio scheduling: ${event.payload}`
-            )
+          listen<TranscriptionCompletedEvent>('transcription-completed', (event) => {
+            if (disposed) return
+            setTranscript(event.payload.transcript)
+            setTranscriptPartial('')
+            setTranscriptionError(null)
+            setTranscriptionStatus('inserting')
+          }),
+
+          listen<TextInsertionResult>('text-insertion-result', (event) => {
+            if (disposed) return
+            setTextInsertionResult(event.payload)
+          }),
+
+          listen<string>('transcription-status', (event) => {
+            if (disposed) return
+            const next = event.payload as TranscriptionStatus
+            setTranscriptionStatus(next)
+            if ((next === 'error' || next === 'disconnected') && captureSourceRef.current !== null) {
+              stopCapture(undefined, next)
+            }
+          }),
+
+          listen<string>('transcription-error', (event) => {
+            if (disposed) return
+            setTranscriptionError(event.payload)
+            setTranscriptionStatus('error')
           }),
         ])
 
@@ -357,7 +569,7 @@ function App() {
           unlisteners = stops
         }
       } catch (error) {
-        if (!disposed) setBridgeError(errorMessage(error))
+        if (!disposed) setMicError(errorMessage(error))
       }
     }
 
@@ -367,27 +579,59 @@ function App() {
       disposed = true
       unlisteners.forEach((stop) => stop())
     }
-  }, [toggleShortcutCapture])
+  }, [toggleShortcutCapture, stopCapture])
 
-  const levelPercent = Math.min(100, Math.round(micLevel * 500))
   const isListening = micActive
-  const statusText = micStarting
-    ? 'Preparing microphone'
-    : isListening
-      ? 'Listening'
-      : 'Ready'
+  const isSpeaking = isListening && micLevel > 0.01
+  const isProcessing = micStarting || ['connecting', 'finalizing', 'inserting'].includes(transcriptionStatus)
+  const statusText = transcriptionStatus === 'connecting'
+    ? 'Connecting'
+    : transcriptionStatus === 'finalizing' || transcriptionStatus === 'inserting'
+      ? 'Finishing up'
+      : micStarting
+        ? 'Getting ready'
+        : isListening
+          ? 'Listening'
+          : 'Ready'
 
-  const waveformHeights = Array.from({ length: 36 }, (_, index) => {
+  const transcriptStatusText = transcriptionStatus === 'inserting'
+    ? 'Adding text'
+    : transcriptionStatus === 'finalizing'
+      ? 'Finishing'
+      : transcriptionStatus === 'completed'
+        ? textInsertionResult?.status === 'inserted'
+          ? 'Added'
+          : textInsertionResult?.status === 'copied'
+            ? 'Copied'
+            : textInsertionResult?.status === 'error'
+              ? 'Check result'
+              : 'Ready'
+        : transcriptionStatus === 'error' || transcriptionStatus === 'disconnected'
+          ? 'Needs attention'
+          : isSpeaking
+            ? 'Speaking'
+            : isListening
+              ? 'Listening'
+              : 'Ready'
+
+  const waveformHeights = Array.from({ length: 34 }, (_, index) => {
     const variation = 0.35 + Math.abs(Math.sin(index * 1.73)) * 0.65
     const height = isListening
-      ? 5 + levelPercent * 0.24 * variation
-      : 5 + Math.abs(Math.sin(index * 0.55)) * 5
+      ? 4 + micLevel * 128 * variation
+      : 4 + Math.abs(Math.sin(index * 0.55)) * 3
 
-    return Math.min(34, height)
+    return Math.min(38, height)
   })
 
+  const audioReactiveStyle = {
+    '--ring-scale-one': isListening ? 1 + Math.min(1, micLevel * 2.8) * 0.58 : 1,
+    '--ring-scale-two': isListening ? 1 + Math.min(1, micLevel * 2.8) * 0.36 : 1,
+    '--ring-scale-three': isListening ? 1 + Math.min(1, micLevel * 2.8) * 0.23 : 1,
+    '--orb-scale': isListening ? 1 + Math.min(1, micLevel * 2.8) * 0.055 : 1,
+  } as CSSProperties
+
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-theme={themeMode}>
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark">
@@ -411,19 +655,8 @@ function App() {
           type="button"
           onClick={() => setCurrentView('dictation')}
           aria-current={currentView === 'dictation' ? 'page' : undefined}
-          style={{
-            width: '100%',
-            border: 0,
-            appearance: 'none',
-            color: 'inherit',
-            textAlign: 'left',
-            display: 'flex',
-            alignItems: 'center',
-            font: 'inherit',
-            cursor: 'pointer',
-          }}
         >
-          <span className="nav-symbol">◉</span>
+          <span className="nav-symbol"><DictationIcon /></span>
           <span>Dictation</span>
           <span className="nav-indicator" />
         </button>
@@ -433,132 +666,83 @@ function App() {
           type="button"
           onClick={() => setCurrentView('settings')}
           aria-current={currentView === 'settings' ? 'page' : undefined}
-          style={{
-            width: '100%',
-            border: 0,
-            appearance: 'none',
-            color: 'inherit',
-            textAlign: 'left',
-            display: 'flex',
-            alignItems: 'center',
-            font: 'inherit',
-            cursor: 'pointer',
-          }}
         >
-          <span className="nav-symbol" aria-hidden="true">⚙</span>
+          <span className="nav-symbol"><SettingsIcon /></span>
           <span>Settings</span>
           <span className="nav-indicator" />
         </button>
-
-        <div className="sidebar-bottom">
-          <div className="privacy-card">
-            <div className="privacy-icon">⌑</div>
-            <div>
-              <strong>Local capture</strong>
-              <p>Audio is not being uploaded.</p>
-            </div>
-          </div>
-
-          <div className="sidebar-runtime">
-            <span className={`status-dot ${runtime ? 'online' : 'offline'}`} />
-            <div>
-              <strong>Native engine</strong>
-              <small>{runtime ? 'Connected' : 'Unavailable'}</small>
-            </div>
-          </div>
-
-          <div className="sidebar-version">VOX DESKTOP · {runtime?.appVersion ?? '0.1.0'}</div>
-        </div>
       </aside>
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">
-            WORKSPACE <span>/</span> {currentView === 'settings' ? 'SETTINGS' : 'DICTATION'}
-          </div>
-
-          <div className="topbar-right">
-            <div className="connection-status">
-              <span className={`status-dot ${runtime ? 'online' : 'offline'}`} />
-              {runtime ? 'DESKTOP CONNECTED' : 'CONNECTING'}
+          <div className="topbar-title">{currentView === 'settings' ? 'Settings' : 'Dictation'}</div>
+          {currentView === 'dictation' && (
+            <div className="topbar-shortcut" aria-label="Keyboard shortcut Control Shift Space">
+              <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Space</kbd>
             </div>
-            <div className="avatar">V</div>
-          </div>
+          )}
         </header>
 
         <div className="workspace">
           {currentView === 'settings' ? (
             <>
               <section className="page-intro">
-                <div className="eyebrow">
-                  <span className="eyebrow-line" />
-                  VOX CONFIGURATION
-                </div>
-
-                <h1>
-                  Your account.
-                  <br />
-                  <span>Your credentials.</span>
-                </h1>
-
-                <p>
-                  Connect your OpenAI account to enable speech transcription.
-                  Your API key is stored locally on this Windows device.
-                </p>
+                <div className="eyebrow"><span className="eyebrow-line" />PREFERENCES</div>
+                <h1>Make Vox <span>yours.</span></h1>
+                <p>Choose how Vox looks and connect your transcription key.</p>
               </section>
 
-              <section className="transcript-card" style={{ maxWidth: 760 }}>
+              <section className="settings-card appearance-card">
+                <div className="settings-card-heading">
+                  <div>
+                    <h2>Appearance</h2>
+                    <p>Choose a theme for Vox.</p>
+                  </div>
+                </div>
+                <div className="theme-options" role="group" aria-label="Appearance">
+                  {(['system', 'light', 'dark'] as ThemeMode[]).map((theme) => (
+                    <button
+                      key={theme}
+                      className={`theme-option ${themeMode === theme ? 'selected' : ''}`}
+                      type="button"
+                      aria-pressed={themeMode === theme}
+                      onClick={() => setThemeMode(theme)}
+                    >
+                      <ThemeIcon theme={theme} />
+                      <span>{theme[0].toUpperCase() + theme.slice(1)}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="settings-card key-card">
                 <div className="transcript-header">
                   <div>
-                    <span className="panel-label">TRANSCRIPTION PROVIDER</span>
-                    <h3>OpenAI API key</h3>
+                    <h2>OpenAI API key</h2>
+                    <p>Vox uses your key for cloud transcription.</p>
                   </div>
-                  <span className="coming-soon">
+                  <span className={`key-status ${apiKeyConfigured ? 'configured' : ''}`}>
                     {apiKeyConfigured === null
-                      ? 'CHECKING'
+                      ? 'Checking'
                       : apiKeyConfigured
-                        ? 'KEY CONFIGURED'
-                        : 'SETUP REQUIRED'}
+                        ? 'Saved'
+                        : 'Not set'}
                   </span>
                 </div>
 
-                <div style={{ display: 'grid', gap: 18 }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: 12,
-                      padding: 14,
-                      borderRadius: 12,
-                      background: 'rgba(255,255,255,0.035)',
-                      border: '1px solid rgba(255,255,255,0.08)',
-                    }}
-                  >
-                    <span
-                      className={`status-dot ${apiKeyConfigured ? 'online' : 'offline'}`}
-                      style={{ marginTop: 5, flexShrink: 0 }}
-                    />
-                    <div>
-                      <strong style={{ display: 'block', marginBottom: 4 }}>
-                        {apiKeyConfigured === null
-                          ? 'Checking credential storage'
-                          : apiKeyConfigured
-                            ? 'OpenAI API key is saved'
-                            : 'No API key saved'}
-                      </strong>
-                      <span style={{ color: 'var(--muted-text, #9b9aaa)', fontSize: 13, lineHeight: 1.5 }}>
-                        {apiKeyConfigured
-                          ? 'Vox has a credential stored and can use it when the transcription connection is implemented.'
-                          : 'Add your API key below. Vox will not ask you to enter it again after it has been saved.'}
-                      </span>
-                    </div>
+                <div className="settings-card-body">
+                  <div className="key-intro">
+                    <span className={`key-indicator ${apiKeyConfigured ? 'configured' : ''}`} />
+                    <p>
+                      {apiKeyConfigured
+                        ? 'Your key is saved securely on this device.'
+                        : 'Add your API key to start dictating.'}
+                    </p>
                   </div>
 
-                  <form onSubmit={(event) => void saveApiKey(event)} style={{ display: 'grid', gap: 10 }}>
-                    <label htmlFor="openai-api-key" style={{ fontSize: 13, fontWeight: 600 }}>
-                      Secret API key
-                    </label>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+                  <form onSubmit={(event) => void saveApiKey(event)} className="key-form">
+                    <label htmlFor="openai-api-key">API key</label>
+                    <div className="key-input-row">
                       <input
                         id="openai-api-key"
                         name="openai-api-key"
@@ -570,30 +754,18 @@ function App() {
                         autoCapitalize="off"
                         spellCheck={false}
                         disabled={isSavingApiKey || isRemovingApiKey}
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          padding: '13px 14px',
-                          borderRadius: 10,
-                          border: '1px solid rgba(255,255,255,0.14)',
-                          background: 'rgba(10,10,18,0.55)',
-                          color: 'inherit',
-                          font: 'inherit',
-                          outlineOffset: 2,
-                        }}
                       />
                       <button
                         type="button"
                         onClick={() => setShowApiKey((visible) => !visible)}
                         disabled={isSavingApiKey || isRemovingApiKey}
-                        className="export-wav-button"
-                        style={{ minWidth: 76 }}
+                        className="secondary-button"
                       >
                         {showApiKey ? 'Hide' : 'Show'}
                       </button>
                     </div>
 
-                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
+                    <div className="key-actions">
                       <button
                         className="primary-button"
                         type="submit"
@@ -604,7 +776,7 @@ function App() {
 
                       {apiKeyConfigured && (
                         <button
-                          className="export-wav-button"
+                          className="secondary-button danger-button"
                           type="button"
                           onClick={() => void removeApiKey()}
                           disabled={isSavingApiKey || isRemovingApiKey}
@@ -623,344 +795,196 @@ function App() {
                   )}
 
                   {apiKeyNotice && (
-                    <div className="summary-footer" role="status">
-                      <span className="status-dot online" />
+                    <div className="notice-banner" role="status">
                       {apiKeyNotice}
                     </div>
                   )}
 
-                  <div
-                    style={{
-                      paddingTop: 14,
-                      borderTop: '1px solid rgba(255,255,255,0.08)',
-                      color: 'var(--muted-text, #9b9aaa)',
-                      fontSize: 12,
-                      lineHeight: 1.65,
-                    }}
-                  >
-                    <strong style={{ color: 'inherit' }}>Storage and privacy</strong>
-                    <p style={{ margin: '6px 0 0' }}>
+                  <div className="privacy-detail">
+                    <strong>Cloud processing</strong>
+                    <p>
                       The key is stored using Windows Credential Manager. Vox does not
-                      display or retrieve the saved secret in the interface, and it is
-                      not stored in localStorage or a project file. The native Rust
-                      process will use it to authenticate directly with OpenAI when
-                      transcription is connected. Never commit an API key to GitHub.
+                      include a shared API key. Dictation audio is sent to OpenAI and
+                      usage is billed by OpenAI. Create a key at{' '}
+                      <code>platform.openai.com/api-keys</code>.
                     </p>
                   </div>
                 </div>
               </section>
 
-              <footer className="workspace-footer">
-                <span>
-                  {runtime
-                    ? `${runtime.appName} ${runtime.appVersion} · ${runtime.platform}`
-                    : 'Vox desktop · Initial development'}
-                </span>
-                <span>BUILT FOR THE FLOW OF THOUGHT</span>
-              </footer>
+              <section className="settings-card sound-card">
+                <div className="settings-card-heading">
+                  <div>
+                    <h2>Sound cues</h2>
+                    <p>Play a quiet cue when dictation starts and stops.</p>
+                  </div>
+                </div>
+                <label className="switch-row">
+                  <input
+                    type="checkbox"
+                    checked={dictationSoundsEnabled}
+                    onChange={(event) => setDictationSoundsEnabled(event.target.checked)}
+                  />
+                  <span>Play start and stop sounds</span>
+                </label>
+              </section>
             </>
           ) : (
             <>
-              <section className="page-intro">
-            <div className="eyebrow">
-              <span className="eyebrow-line" />
-              YOUR VOICE WORKSPACE
-            </div>
+              <section className="page-intro dictation-intro">
+                <div className="eyebrow"><span className="eyebrow-line" />VOICE DICTATION</div>
+                <h1>Speak your mind.<br /><span>Keep your flow.</span></h1>
+                <p>Say what you need. Vox turns it into text wherever you are working.</p>
+              </section>
 
-            <h1>
-              Speak naturally.
-              <br />
-              <span>Write anywhere.</span>
-            </h1>
-
-            <p>
-              Capture your thoughts without interrupting your workflow.
-              Your voice deserves a faster path to text.
-            </p>
-          </section>
-
-          <section className={`studio-card ${isListening ? 'is-listening' : ''}`}>
-            <div className="studio-main">
-              <div className="capture-overline">
-                <span className={`live-dot ${isListening ? 'active' : ''}`} />
-                VOICE CAPTURE
-                <span className="capture-state">{statusText.toUpperCase()}</span>
-              </div>
-
-              <button
-                className={`mic-orb ${isListening ? 'active' : ''}`}
-                type="button"
-                onClick={handleMicrophoneClick}
-                disabled={micStarting || captureSource === 'shortcut'}
-                aria-label={isListening ? 'Stop microphone' : 'Start microphone'}
-                title={isListening ? 'Stop microphone' : 'Start microphone'}
-              >
-                <MicrophoneIcon size={31} />
-              </button>
-
-              <h2>
-                {micStarting
-                  ? 'Getting things ready.'
-                  : isListening
-                    ? 'Vox is listening.'
-                    : 'Ready when you are.'}
-              </h2>
-
-              <p className="studio-description">
-                {captureSource === 'shortcut'
-                  ? 'Dictation is active. Press the shortcut again to stop.'
-                  : isListening
-                    ? 'Speak naturally. Press the shortcut again when you are done.'
-                    : 'Start a microphone test or tap your shortcut to begin.'}
-              </p>
-
-              <button
-                className={`primary-button ${isListening ? 'stop-button' : ''}`}
-                type="button"
-                onClick={handleMicrophoneClick}
-                disabled={micStarting || captureSource === 'shortcut'}
-              >
-                <span className="button-icon">
-                  {isListening ? '■' : <MicrophoneIcon size={16} />}
-                </span>
-                {micStarting
-                  ? 'Please wait...'
-                  : isListening
-                    ? 'Stop microphone'
-                    : 'Test microphone'}
-              </button>
-
-              <div className="shortcut-hint">
-                <span>TOGGLE</span>                <div className="shortcut-keys">
-                  <kbd>Ctrl</kbd>
-                  <b>+</b>
-                  <kbd>Shift</kbd>
-                  <b>+</b>
-                  <kbd>Space</kbd>
-                </div>
-              </div>
-
-              {shortcutHeld && (
-                <div className="shortcut-active">
-                  <span className="live-dot active" />
-                  DICTATION ACTIVE · PRESS AGAIN TO STOP
-                </div>
-              )}
-            </div>
-
-            <aside className="input-panel">
-              <div className="panel-heading">
-                <div>
-                  <span className="panel-label">INPUT MONITOR</span>
-                  <strong>{isListening ? 'Live audio signal' : 'Audio signal'}</strong>
-                </div>
-                <span className={`monitor-status ${isListening ? 'active' : ''}`}>
-                  {isListening ? 'LIVE' : 'IDLE'}
-                </span>
-              </div>
-
-              <div className={`waveform ${isListening ? 'animated' : ''}`}>
-                {waveformHeights.map((height, index) => (
-                  <span
-                    key={index}
-                    style={{ height: `${height}px` }}
-                  />
-                ))}
-              </div>
-
-              <div className="level-label">
-                <span>INPUT LEVEL</span>
-                <strong>{isListening ? `${levelPercent}%` : '—'}</strong>
-              </div>
-
-              <div className="level-track">
-                <div
-                  className="level-fill"
-                  style={{ width: `${isListening ? levelPercent : 0}%` }}
-                />
-              </div>
-
-              <div className="device-divider" />
-
-              <div className="device-heading">MICROPHONE DEVICE</div>
-
-              {micDevice ? (
-                <div className="device-info">
-                  <div className="device-icon">
-                    <MicrophoneIcon size={17} />
-                  </div>
-                  <div className="device-details">
-                    <strong>{micDevice.deviceName}</strong>
-                    <span>
-                      {micDevice.sampleRate.toLocaleString()} Hz
-                      {' · '}
-                      {micDevice.channels} channel(s)
-                    </span>
-                  </div>
-                  <span className="device-check">✓</span>
-                </div>
-              ) : (
-                <div className="device-empty">
-                  <div className="device-icon">
-                    <MicrophoneIcon size={17} />
-                  </div>
-                  <div className="device-details">
-                    <strong>Default microphone</strong>
-                    <span>Not currently in use</span>
-                  </div>
-                </div>
-              )}
-
-              <div className="privacy-note">
-                <span>◆</span>
-                Local audio-level monitoring only
-              </div>
-            </aside>
-          </section>
-          {captureSummary && (
-            <section className="capture-summary-card">
-              <div className="summary-header">
-                <div>
-                  <span className="panel-label">CAPTURE ANALYSIS</span>
-                  <h3>Recording processed</h3>
+              <section className={`studio-card ${isListening ? 'is-listening' : ''} ${isSpeaking ? 'is-speaking' : ''}`} style={audioReactiveStyle}>
+                <div className="studio-topline" aria-live="polite">
+                  <span className={`studio-state-dot ${isListening || isProcessing ? 'active' : ''}`} />
+                  <span>{statusText}</span>
                 </div>
 
-                <div className="summary-actions">
+                <div className={`voice-scene ${isProcessing ? 'connecting' : ''} ${isListening ? 'listening' : ''}`}>
+                  <div className="voice-rings" aria-hidden="true"><span /><span /><span /></div>
                   <button
-                    className="export-wav-button"
+                    className={`mic-orb ${isListening ? 'active' : ''}`}
                     type="button"
-                    onClick={() => void exportLastCaptureWav()}
-                    disabled={isExportingWav}
+                    onClick={handleMicrophoneClick}
+                    disabled={micStarting || captureSource === 'shortcut'}
+                    aria-label={isListening ? 'Stop dictation' : 'Start dictation'}
+                    title={isListening ? 'Stop dictation' : 'Start dictation'}
                   >
-                    {isExportingWav ? 'Exporting...' : '↓ Export WAV'}
+                    {isListening ? <span className="stop-symbol" /> : <MicrophoneIcon size={29} />}
                   </button>
-
-                  <span className="summary-success">
-                    PROCESSING COMPLETE
-                  </span>
                 </div>
+
+                <div className={`voice-waveform ${isListening ? 'listening' : ''} ${isSpeaking ? 'speaking' : ''}`} role="img" aria-label={isSpeaking ? 'Voice level animation' : 'Voice visualizer'}>
+                  {waveformHeights.map((height, index) => (
+                    <span key={index} style={{ height: `${height}px`, animationDelay: `${index * -13}ms` } as CSSProperties} />
+                  ))}
+                </div>
+
+                <h2>
+                  {micStarting
+                    ? 'Getting things ready'
+                    : isListening
+                      ? 'Vox is listening'
+                      : 'Ready when you are'}
+                </h2>
+                <p className="studio-description">
+                  {captureSource === 'shortcut'
+                    ? 'Press the shortcut again when you are ready to finish.'
+                    : isListening
+                      ? 'Speak naturally. Your words will appear below as you talk.'
+                      : 'Tap the microphone to begin dictating.'}
+                </p>
+
+                {!isListening && !micStarting && apiKeyConfigured === false && (
+                  <button className="quiet-action" type="button" onClick={() => setCurrentView('settings')}>
+                    Add your OpenAI API key
+                  </button>
+                )}
+
+                <div className="shortcut-hint">
+                  <span>{isListening ? 'PRESS AGAIN TO FINISH' : 'TOGGLE SHORTCUT'}</span>
+                  <div className="shortcut-keys" aria-label="Control plus Shift plus Space">
+                    <kbd>Ctrl</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>Space</kbd>
+                  </div>
+                </div>
+              </section>
+
+          {captureSummary && (captureSummary.transcriptionError || captureSummary.truncated || captureSummary.droppedFrames > 0) && (
+            <section className="audio-recovery" role="status">
+              <div>
+                <strong>That recording may be incomplete.</strong>
+                <p>{captureSummary.transcriptionError
+                  ? 'Vox could not finish this transcription. Export the audio if you would like to try again.'
+                  : 'Some audio may be missing. Check your microphone and try another dictation.'}</p>
+                {exportedWavPath && <small>Audio exported to {exportedWavPath}</small>}
+                {wavExportError && <small className="recovery-error">{wavExportError}</small>}
               </div>
-
-              {exportedWavPath && (
-                <div className="export-result">
-                  WAV exported successfully:
-                  <code>{exportedWavPath}</code>
-                </div>
-              )}
-
-              {wavExportError && (
-                <div className="summary-warning">
-                  WAV export failed: {wavExportError}
-                </div>
-              )}
-
-              <div className="summary-grid">
-                <div className="summary-metric">
-                  <span>DURATION</span>
-                  <strong>
-                    {(captureSummary.durationMs / 1000).toFixed(2)}s
-                  </strong>
-                </div>
-
-                <div className="summary-metric">
-                  <span>INPUT FORMAT</span>
-                  <strong>
-                    {(captureSummary.inputSampleRate / 1000).toFixed(1)} kHz
-                    · {captureSummary.inputChannels} ch
-                  </strong>
-                </div>
-
-                <div className="summary-metric">
-                  <span>OUTPUT FORMAT</span>
-                  <strong>24 kHz · Mono · PCM16</strong>
-                </div>
-
-                <div className="summary-metric">
-                  <span>OUTPUT SAMPLES</span>
-                  <strong>
-                    {captureSummary.outputSampleCount.toLocaleString()}
-                  </strong>
-                </div>
-
-                <div className="summary-metric">
-                  <span>PAYLOAD SIZE</span>
-                  <strong>
-                    {(captureSummary.pcmBytes / 1024).toFixed(2)} KB
-                  </strong>
-                </div>
-
-                <div className="summary-metric">
-                  <span>DROPPED FRAMES</span>
-                  <strong className={captureSummary.droppedFrames > 0 ? 'metric-warning' : ''}>
-                    {captureSummary.droppedFrames.toLocaleString()}
-                  </strong>
-                </div>
-              </div>
-
-              {(captureSummary.truncated || captureSummary.droppedFrames > 0) && (
-                <div className="summary-warning">
-                  Audio capture was incomplete. Check the dropped frames and
-                  recording limit before using this recording for transcription.
-                </div>
-              )}
-
-              {!captureSummary.truncated && captureSummary.droppedFrames === 0 && (
-                <div className="summary-footer">
-                  <span className="status-dot online" />
-                  No buffer overflow detected.
-                </div>
-              )}
+              <button className="secondary-button" type="button" onClick={() => void exportLastCaptureWav()} disabled={isExportingWav}>
+                {isExportingWav ? 'Exporting...' : 'Export audio'}
+              </button>
             </section>
           )}
           <section className="transcript-card">
             <div className="transcript-header">
               <div>
-                <span className="panel-label">OUTPUT</span>
-                <h3>Transcript</h3>
+                <h2>Live transcript</h2>
+                <p>Your words appear here as you speak.</p>
               </div>
-              <span className="coming-soon">TRANSCRIPTION NOT CONNECTED</span>
+              <span className={`transcript-status ${isListening || isProcessing ? 'active' : ''}`}>{transcriptStatusText}</span>
             </div>
 
-            <div className="transcript-empty">
-              <div className="transcript-icon">Aa</div>
-              <div>
-                <strong>Your words will appear here.</strong>
+            {transcript || transcriptPartial ? (
+              <div className="transcript-content" aria-live="polite" aria-atomic="false">
                 <p>
-                  Speech transcription is the next milestone.
-                  For now, Vox is testing native microphone capture.
+                  {transcript}
+                  {transcriptPartial && <span className="transcript-partial">{transcriptPartial}</span>}
                 </p>
+                {transcriptionStatus === 'finalizing' && <small className="transcript-processing">Finishing your transcript...</small>}
+                {transcript.trim() && (
+                  <button className="secondary-button copy-button" type="button" onClick={() => void copyTranscriptToClipboard()}>
+                    Copy transcript
+                  </button>
+                )}
               </div>
-            </div>
+            ) : (
+              <div className="transcript-placeholder">
+                <span className="transcript-placeholder-icon">Aa</span>
+                <p>Your transcript will show up here.</p>
+              </div>
+            )}
+
+            {textInsertionResult && (
+              <div className={`insertion-notice ${textInsertionResult.status}`} role="status">
+                {textInsertionResult.status === 'inserted'
+                  ? 'Added to your app.'
+                  : textInsertionResult.status === 'copied'
+                    ? 'Copied. Paste it wherever you need it.'
+                    : textInsertionResult.message}
+              </div>
+            )}
+
+            {transcriptionError && (
+              <div className="error-banner" role="alert">
+                <span aria-hidden="true">!</span>
+                {transcriptionError}
+              </div>
+            )}
           </section>
 
-          {(micError || bridgeError) && (
+          {micError && !transcriptionError && (
             <div className="error-banner">
               <span>!</span>
-              {micError || bridgeError}
+              {micError}
             </div>
           )}
 
           {micWarning && (
             <div className="warning-banner">
               <span>!</span>
-              {micWarning} ({audioXrunCount})
+              {micWarning}
             </div>
           )}
 
-              <footer className="workspace-footer">
-                <span>
-                  {runtime
-                    ? `${runtime.appName} ${runtime.appVersion} · ${runtime.platform}`
-                    : 'Vox desktop · Initial development'}
-                </span>
-                <span>BUILT FOR THE FLOW OF THOUGHT</span>
-              </footer>
             </>
           )}
         </div>
       </main>
     </div>
   )
+}
+
+function App() {
+  let windowLabel = 'main'
+  try {
+    windowLabel = getCurrentWindow().label
+  } catch {
+    // During a non-Tauri preview, render the main application.
+  }
+
+  return windowLabel === 'dictation-overlay' ? <DictationOverlay /> : <MainApp />
 }
 
 export default App

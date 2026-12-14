@@ -1,41 +1,17 @@
-
-@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700;800&display=swap');
-
+@import url('https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700;800&display=swap');
 
 :root {
-  font-family: "Segoe UI", Arial, sans-serif;
-  color: #f3f1f8;
-  background: #101014;
+  font-family: Roboto, 'Segoe UI', sans-serif;
+  color: #111827;
+  background: #F4F7FB;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  color-scheme: dark;
 }
 
-* {
-  box-sizing: border-box;
-}
-
-html,
-body,
-#root {
-  width: 100%;
-  min-width: 900px;
-  height: 100%;
-  min-height: 100%;
-  margin: 0;
-}
-
-body {
-  overflow: hidden;
-}
-
-button {
-  font: inherit;
-}
-
-::selection {
-  color: #17121f;
-  background: #b19af6;
-}
+* { box-sizing: border-box; }
+html, body, #root { width: 100%; min-width: 760px; height: 100%; min-height: 100%; margin: 0; }
+body { overflow: hidden; }
+button, input { font: inherit; }
+::selection { color: #fff; background: #115EF3; }

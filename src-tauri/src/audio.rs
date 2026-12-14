@@ -19,11 +19,13 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::audio_processing::{MonoPcmProcessor, TARGET_SAMPLE_RATE};
+use crate::transcription::AudioChunkSender;
 
 const RING_BUFFER_SECONDS: usize = 2;
 const MAX_CAPTURE_SECONDS: usize = 300;
 const EMPTY_QUEUE_SLEEP_MS: u64 = 1;
 const MAX_FLUSH_ATTEMPTS: usize = 16;
+const TRANSCRIPTION_BATCH_MILLISECONDS: usize = 200;
 
 #[derive(Default)]
 pub struct AudioState {
@@ -36,7 +38,6 @@ struct CaptureSession {
     worker: JoinHandle<Result<CapturedPcm, String>>,
     input_sample_rate: u32,
     input_channels: u16,
-
     dropped_frames: Arc<AtomicU64>,
 }
 
@@ -44,6 +45,7 @@ struct CapturedPcm {
     samples: Vec<i16>,
     input_frame_count: usize,
     truncated: bool,
+    transcription_error: Option<String>,
 }
 
 struct CompletedAudio {
@@ -74,6 +76,8 @@ pub struct AudioCaptureSummary {
     duration_ms: u64,
     dropped_frames: u64,
     truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transcription_error: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -91,10 +95,90 @@ fn append_bounded(destination: &mut Vec<i16>, source: &[i16], max_samples: usize
     destination.extend_from_slice(&source[..count]);
 }
 
+/// Converts the number of captured input frames to the corresponding 24 kHz
+/// output sample count using the same rounding rule as the completed capture.
+fn expected_output_samples(input_frames: usize, input_rate: usize) -> usize {
+    if input_rate == 0 {
+        return 0;
+    }
+
+    ((input_frames as u64)
+        .saturating_mul(TARGET_SAMPLE_RATE as u64)
+        .saturating_add(input_rate as u64 / 2)
+        / input_rate as u64) as usize
+}
+
+/// Accumulates resampled output into 200 ms messages. It removes the resampler's
+/// startup delay and never forwards more than the output duration represented
+/// by the input frames consumed so far.
+fn queue_transcription_samples(
+    sender: &mut Option<AudioChunkSender>,
+    streaming_error: &mut Option<String>,
+    batch: &mut Vec<i16>,
+    source: &[i16],
+    delay_remaining: &mut usize,
+    expected_total_samples: usize,
+    queued_samples: &mut usize,
+    batch_samples: usize,
+) {
+    if sender.is_none() || streaming_error.is_some() || source.is_empty() {
+        return;
+    }
+
+    let skipped = source.len().min(*delay_remaining);
+    *delay_remaining -= skipped;
+
+    let valid_samples = &source[skipped..];
+    let remaining = expected_total_samples.saturating_sub(*queued_samples);
+    let count = valid_samples.len().min(remaining);
+
+    batch.extend_from_slice(&valid_samples[..count]);
+    *queued_samples = (*queued_samples).saturating_add(count);
+
+    while batch_samples > 0 && batch.len() >= batch_samples {
+        let chunk: Vec<i16> = batch.drain(..batch_samples).collect();
+        let result = match sender.as_ref() {
+            Some(sender) => sender.try_send_pcm16(chunk),
+            None => return,
+        };
+
+        if let Err(error) = result {
+            *streaming_error = Some(error);
+            *sender = None;
+            batch.clear();
+            return;
+        }
+    }
+}
+
+fn flush_transcription_batch(
+    sender: &mut Option<AudioChunkSender>,
+    streaming_error: &mut Option<String>,
+    batch: &mut Vec<i16>,
+) {
+    if batch.is_empty() || streaming_error.is_some() {
+        return;
+    }
+
+    let chunk = std::mem::take(batch);
+    let result = match sender.as_ref() {
+        Some(sender) => sender.try_send_pcm16(chunk),
+        None => return,
+    };
+
+    if let Err(error) = result {
+        *streaming_error = Some(error);
+        *sender = None;
+        batch.clear();
+    }
+}
+
 /// Runs continuous resampling and PCM conversion on a dedicated worker.
+/// Network forwarding happens here, never inside the CPAL real-time callback.
 fn spawn_processing_worker(
     mut consumer: Consumer<f32>,
     mut processor: MonoPcmProcessor,
+    mut transcription_sender: Option<AudioChunkSender>,
 ) -> Result<JoinHandle<Result<CapturedPcm, String>>, String> {
     thread::Builder::new()
         .name("vox-audio-processor".to_string())
@@ -103,6 +187,9 @@ fn spawn_processing_worker(
             let input_chunk_frames = processor.input_frames_next();
             let output_delay = processor.output_delay();
             let output_capacity = processor.output_frames_max();
+            let transcription_batch_samples = (TARGET_SAMPLE_RATE as usize)
+                .saturating_mul(TRANSCRIPTION_BATCH_MILLISECONDS)
+                / 1000;
 
             let max_input_frames = input_rate.saturating_mul(MAX_CAPTURE_SECONDS);
 
@@ -114,8 +201,11 @@ fn spawn_processing_worker(
             // Allocate buffers on the worker, not the audio callback.
             let mut input_chunk = vec![0.0_f32; input_chunk_frames];
             let mut output_chunk = Vec::with_capacity(output_capacity);
-
             let mut pcm16 = Vec::with_capacity(output_capacity.saturating_mul(4));
+            let mut transcription_batch = Vec::with_capacity(transcription_batch_samples);
+            let mut transcription_delay_remaining = output_delay;
+            let mut transcription_samples_queued = 0_usize;
+            let mut transcription_error = None;
 
             let mut filled_frames = 0;
             let mut input_frame_count = 0;
@@ -137,6 +227,16 @@ fn spawn_processing_worker(
                             processor.process_chunk_into(&input_chunk, &mut output_chunk)?;
 
                             append_bounded(&mut pcm16, &output_chunk, max_output_samples);
+                            queue_transcription_samples(
+                                &mut transcription_sender,
+                                &mut transcription_error,
+                                &mut transcription_batch,
+                                &output_chunk,
+                                &mut transcription_delay_remaining,
+                                expected_output_samples(input_frame_count, input_rate),
+                                &mut transcription_samples_queued,
+                                transcription_batch_samples,
+                            );
 
                             input_chunk.fill(0.0);
                             filled_frames = 0;
@@ -169,27 +269,40 @@ fn spawn_processing_worker(
                 )?;
 
                 append_bounded(&mut pcm16, &output_chunk, max_output_samples);
+                queue_transcription_samples(
+                    &mut transcription_sender,
+                    &mut transcription_error,
+                    &mut transcription_batch,
+                    &output_chunk,
+                    &mut transcription_delay_remaining,
+                    expected_output_samples(input_frame_count, input_rate),
+                    &mut transcription_samples_queued,
+                    transcription_batch_samples,
+                );
             }
 
-            // Calculate the expected output duration using integer math.
-            let expected_output_samples = ((input_frame_count as u64)
-                .saturating_mul(TARGET_SAMPLE_RATE as u64)
-                .saturating_add(input_rate as u64 / 2)
-                / input_rate as u64) as usize;
+            // Calculate the exact expected output duration using integer math.
+            let expected_samples = expected_output_samples(input_frame_count, input_rate);
 
             // The resampler introduces an initial delay. Feed bounded
             // silence chunks to release its remaining delayed output.
-            let required_samples = output_delay.saturating_add(expected_output_samples);
-
+            let required_samples = output_delay.saturating_add(expected_samples);
             let silence = vec![0.0_f32; input_chunk_frames];
-
             let mut flush_attempts = 0;
 
             while pcm16.len() < required_samples && flush_attempts < MAX_FLUSH_ATTEMPTS {
                 processor.flush_into(&silence, &mut output_chunk)?;
-
                 append_bounded(&mut pcm16, &output_chunk, max_output_samples);
-
+                queue_transcription_samples(
+                    &mut transcription_sender,
+                    &mut transcription_error,
+                    &mut transcription_batch,
+                    &output_chunk,
+                    &mut transcription_delay_remaining,
+                    expected_samples,
+                    &mut transcription_samples_queued,
+                    transcription_batch_samples,
+                );
                 flush_attempts += 1;
             }
 
@@ -201,14 +314,21 @@ fn spawn_processing_worker(
                 ));
             }
 
-            // Remove the filter's startup delay and padding.
+            // Remove the filter's startup delay and padding. The streaming
+            // path applies the same startup-delay removal incrementally.
             pcm16.drain(..output_delay);
-            pcm16.truncate(expected_output_samples);
+            pcm16.truncate(expected_samples);
+            flush_transcription_batch(
+                &mut transcription_sender,
+                &mut transcription_error,
+                &mut transcription_batch,
+            );
 
             Ok(CapturedPcm {
                 samples: pcm16,
                 input_frame_count,
                 truncated,
+                transcription_error,
             })
         })
         .map_err(|error| format!("Could not start audio processing worker: {error}"))
@@ -320,6 +440,7 @@ where
 #[tauri::command]
 pub fn start_microphone(
     state: State<'_, AudioState>,
+    transcription_state: State<'_, crate::transcription::TranscriptionState>,
     app: AppHandle,
 ) -> Result<AudioDeviceInfo, String> {
     let mut active = state
@@ -353,6 +474,10 @@ pub fn start_microphone(
     let sample_rate = supported_config.sample_rate();
     let channels = supported_config.channels();
     let stream_config = supported_config.config();
+
+    // Attach to the active Realtime session when one has already been started.
+    // A missing session keeps local microphone testing available.
+    let transcription_sender = transcription_state.audio_sender()?;
 
     // Initialize the processor before starting capture.
     let processor = MonoPcmProcessor::new(sample_rate)?;
@@ -432,7 +557,7 @@ pub fn start_microphone(
     };
 
     // Start the consumer before starting the microphone.
-    let worker = match spawn_processing_worker(consumer, processor) {
+    let worker = match spawn_processing_worker(consumer, processor, transcription_sender) {
         Ok(worker) => worker,
         Err(error) => {
             drop(stream);
@@ -507,6 +632,7 @@ pub fn stop_microphone(state: State<'_, AudioState>) -> Result<AudioCaptureSumma
         duration_ms,
         dropped_frames,
         truncated: captured.truncated,
+        transcription_error: captured.transcription_error,
     };
 
     *state
@@ -660,5 +786,22 @@ mod wav_tests {
         assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()), 16);
         assert_eq!(&bytes[36..40], b"data");
         assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 4);
+    }
+}
+
+#[cfg(test)]
+mod transcription_audio_tests {
+    use super::*;
+
+    #[test]
+    fn output_sample_count_matches_target_rate_for_common_inputs() {
+        assert_eq!(expected_output_samples(48_000, 48_000), 24_000);
+        assert_eq!(expected_output_samples(44_100, 44_100), 24_000);
+        assert_eq!(expected_output_samples(22_050, 44_100), 12_000);
+    }
+
+    #[test]
+    fn output_sample_count_handles_zero_input_rate_safely() {
+        assert_eq!(expected_output_samples(1_000, 0), 0);
     }
 }

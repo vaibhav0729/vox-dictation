@@ -1,11 +1,17 @@
 mod audio;
 pub mod audio_processing;
 mod credentials;
+mod dictation_overlay;
+mod text_insertion;
+mod transcription;
+
 use serde::Serialize;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use audio::AudioState;
+use text_insertion::TextInsertionState;
+use transcription::TranscriptionState;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,20 +30,52 @@ fn get_runtime_info() -> RuntimeInfo {
     }
 }
 
+/// Select one Rustls crypto provider explicitly before any TLS client is created.
+///
+/// Multiple dependencies can enable both `ring` and `aws-lc-rs` through Cargo
+/// feature unification. Rustls then cannot choose a provider automatically.
+fn install_rustls_crypto_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        rustls::crypto::ring::default_provider()
+            .install_default()
+            .expect("Could not install the Rustls ring crypto provider");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Must run before creating Tauri plugins or opening the OpenAI WebSocket.
+    install_rustls_crypto_provider();
+
     let push_to_talk = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space);
 
     let handler_shortcut = push_to_talk;
 
     tauri::Builder::default()
         .manage(AudioState::default())
+        .manage(TranscriptionState::default())
+        .manage(TextInsertionState::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
                     if shortcut == &handler_shortcut {
                         let state = match event.state() {
-                            ShortcutState::Pressed => "pressed",
+                            ShortcutState::Pressed => {
+                                // Capture the destination before React receives the
+                                // event. Do not overwrite it on the second press
+                                // that stops an active transcription.
+                                if !app.state::<TranscriptionState>().is_active() {
+                                    if let Err(error) = app
+                                        .state::<TextInsertionState>()
+                                        .capture_foreground_target()
+                                    {
+                                        eprintln!(
+                                            "Could not capture text insertion target: {error}"
+                                        );
+                                    }
+                                }
+                                "pressed"
+                            }
                             ShortcutState::Released => "released",
                         };
 
@@ -56,7 +94,16 @@ pub fn run() {
             audio::export_last_capture_wav,
             credentials::save_openai_api_key,
             credentials::has_openai_api_key,
-            credentials::delete_openai_api_key
+            credentials::delete_openai_api_key,
+            transcription::start_transcription,
+            transcription::commit_transcription,
+            transcription::cancel_transcription,
+            text_insertion::clear_text_insertion_target,
+            text_insertion::copy_transcript_to_clipboard,
+            dictation_overlay::show_dictation_overlay,
+            dictation_overlay::set_dictation_overlay_state,
+            dictation_overlay::hide_dictation_overlay,
+            dictation_overlay::play_dictation_sound
         ])
         .setup(move |app| {
             if cfg!(debug_assertions) {
@@ -67,6 +114,27 @@ pub fn run() {
                 )?;
             }
 
+            // Build the compact overlay once at startup. It stays hidden until
+            // dictation begins and is configured not to take focus or intercept
+            // pointer events from the destination application.
+            let overlay = tauri::WebviewWindowBuilder::new(
+                app,
+                "dictation-overlay",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("Vox Dictation")
+            .inner_size(352.0, 88.0)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focusable(false)
+            .focused(false)
+            .visible(false)
+            .build()?;
+
+            overlay.set_ignore_cursor_events(true)?;
             app.global_shortcut().register(push_to_talk)?;
 
             Ok(())

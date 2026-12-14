@@ -4,6 +4,14 @@ Target: Seven-day Windows-first MVP
 Product category: Desktop speech-to-text / AI dictation
 Working repository: vox-dictation
 
+CURRENT SCOPE NOTE — 14 DECEMBER 2026
+This document contains the original proposal and some superseded assumptions.
+For current accepted scope and release criteria, follow docs/VOX_V1_REQUIREMENTS.md.
+Current decisions: Windows-first; OpenAI cloud transcription with user-provided
+API key; global shortcut is toggle (press once to start, again to stop); local
+transcription and meetings are out of scope for this phase. Where this older
+plan conflicts with the V1 requirements, the V1 requirements take precedence.
+
 ============================================================
 1. PRODUCT VISION
 ============================================================
