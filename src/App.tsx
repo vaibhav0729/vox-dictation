@@ -3,6 +3,7 @@ import DictationOverlay from './DictationOverlay'
 import AppShell from './components/layout/AppShell'
 import DictationPage from './pages/DictationPage'
 import SettingsPage from './pages/SettingsPage'
+import PersonalVocabularyPage from './pages/PersonalVocabularyPage'
 import UsagePage from './pages/UsagePage'
 import useVoxController from './hooks/useVoxController'
 import './App.css'
@@ -29,6 +30,10 @@ function MainApp() {
     setDictationSoundsEnabled,
     transcriptCleanupEnabled,
     setTranscriptCleanupEnabled,
+    faithfulModeEnabled,
+    setFaithfulModeEnabled,
+    personalVocabulary,
+    setPersonalVocabulary,
     usageData,
     usageError,
     appUsage,
@@ -44,6 +49,7 @@ function MainApp() {
     waveformHeights,
     audioReactiveStyle,
     transcript,
+    rawTranscript,
     transcriptPartial,
     transcriptionStatus,
     textInsertionResult,
@@ -68,7 +74,12 @@ function MainApp() {
         if (view === 'usage') void refreshUsageData()
       }}
     >
-      {currentView === 'settings' ? (
+      {currentView === 'vocabulary' ? (
+        <PersonalVocabularyPage
+          terms={personalVocabulary}
+          onChange={setPersonalVocabulary}
+        />
+      ) : currentView === 'settings' ? (
         <SettingsPage
           themeMode={themeMode}
           setThemeMode={controller.setThemeMode}
@@ -87,6 +98,8 @@ function MainApp() {
           setDictationSoundsEnabled={setDictationSoundsEnabled}
           transcriptCleanupEnabled={transcriptCleanupEnabled}
           setTranscriptCleanupEnabled={setTranscriptCleanupEnabled}
+          faithfulModeEnabled={faithfulModeEnabled}
+          setFaithfulModeEnabled={setFaithfulModeEnabled}
         />
       ) : currentView === 'usage' ? (
         <UsagePage
@@ -109,6 +122,7 @@ function MainApp() {
           audioReactiveStyle={audioReactiveStyle}
           apiKeyConfigured={apiKeyConfigured}
           transcript={transcript}
+          rawTranscript={rawTranscript}
           transcriptPartial={transcriptPartial}
           transcriptionStatus={transcriptionStatus}
           textInsertionResult={textInsertionResult}
@@ -121,6 +135,7 @@ function MainApp() {
           wavExportError={wavExportError}
           onMicrophoneClick={handleMicrophoneClick}
           onCopyTranscript={() => void copyTranscriptToClipboard()}
+          onCopyRawTranscript={() => void copyTranscriptToClipboard(rawTranscript, 'Original transcript')}
           onExportAudio={() => void exportLastCaptureWav()}
           onOpenSettings={() => setCurrentView('settings')}
         />

@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 
-export type AppView = 'dictation' | 'usage' | 'settings'
+export type AppView = 'dictation' | 'vocabulary' | 'usage' | 'settings'
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type CaptureSource = 'manual' | 'shortcut'
 

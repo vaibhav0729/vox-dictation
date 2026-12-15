@@ -1,10 +1,11 @@
-import { AudioLines, BarChart3, Settings2 } from 'lucide-react'
+import { AudioLines, BarChart3, BookText, Settings2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import voxLogo from '../../assets/vox-logo.png'
 import type { AppView, ThemeMode } from '../../types'
 
 const VIEW_LABELS: Record<AppView, string> = {
   dictation: 'Dictation',
+  vocabulary: 'Personal vocabulary',
   usage: 'Usage',
   settings: 'Settings',
 }
@@ -38,6 +39,15 @@ export default function AppShell({ currentView, themeMode, onNavigate, children 
               <span>Dictation</span>
             </button>
             <button
+              className={`nav-item ${currentView === 'vocabulary' ? 'active' : ''}`}
+              type="button"
+              onClick={() => onNavigate('vocabulary')}
+              aria-current={currentView === 'vocabulary' ? 'page' : undefined}
+            >
+              <BookText className="nav-symbol" size={18} strokeWidth={1.8} />
+              <span>Personal vocabulary</span>
+            </button>
+            <button
               className={`nav-item ${currentView === 'usage' ? 'active' : ''}`}
               type="button"
               onClick={() => onNavigate('usage')}
@@ -67,7 +77,7 @@ export default function AppShell({ currentView, themeMode, onNavigate, children 
         <header className="topbar">
           <div className="topbar-heading">
             <span className="topbar-title">{VIEW_LABELS[currentView]}</span>
-            <span className="topbar-context">{currentView === 'dictation' ? 'Voice workspace' : currentView === 'usage' ? 'Your activity' : 'Preferences'}</span>
+            <span className="topbar-context">{currentView === 'dictation' ? 'Voice workspace' : currentView === 'vocabulary' ? 'Your terms' : currentView === 'usage' ? 'Your activity' : 'Preferences'}</span>
           </div>
           {currentView === 'dictation' && (
             <div className="topbar-shortcut" aria-label="Global shortcut: Control Shift Space">

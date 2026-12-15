@@ -107,6 +107,8 @@ impl TranscriptionState {
 pub async fn start_transcription(
     source: String,
     polish_transcript: bool,
+    faithful_mode: bool,
+    personal_vocabulary: Vec<String>,
     state: State<'_, TranscriptionState>,
     app: AppHandle,
 ) -> Result<(), String> {
@@ -213,6 +215,11 @@ pub async fn start_transcription(
     ready_result?;
 
     let (sender, receiver) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
+    let personal_vocabulary = if polish_transcript {
+        sanitize_personal_vocabulary(personal_vocabulary)
+    } else {
+        Vec::new()
+    };
     let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
     let committed = Arc::new(AtomicBool::new(false));
     let current = Arc::clone(&state.current);
@@ -243,12 +250,35 @@ pub async fn start_transcription(
             current,
             session_id,
             polish_transcript,
+            faithful_mode,
+            personal_vocabulary,
         )
         .await;
     });
 
     let _ = app.emit("transcription-status", "connected");
     Ok(())
+}
+
+fn sanitize_personal_vocabulary(terms: Vec<String>) -> Vec<String> {
+    let mut sanitized = Vec::with_capacity(terms.len().min(100));
+    for term in terms {
+        let term = term.trim();
+        if term.is_empty() || term.chars().count() > 80 || term.chars().any(char::is_control) {
+            continue;
+        }
+        if sanitized
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(term))
+        {
+            continue;
+        }
+        sanitized.push(term.to_string());
+        if sanitized.len() == 100 {
+            break;
+        }
+    }
+    sanitized
 }
 
 #[tauri::command]
@@ -308,6 +338,8 @@ async fn run_realtime_session(
     current: Arc<Mutex<Option<SessionHandle>>>,
     session_id: u64,
     polish_transcript: bool,
+    faithful_mode: bool,
+    personal_vocabulary: Vec<String>,
 ) {
     let (mut write, mut read) = socket.split();
     let mut committed = false;
@@ -397,13 +429,15 @@ async fn run_realtime_session(
                                             crate::transcript_formatting::format_transcript(
                                                 &api_key,
                                                 &raw_transcript,
+                                                &personal_vocabulary,
+                                                faithful_mode,
                                             )
                                             .await
                                         }
-                                        Err(_) => raw_transcript,
+                                        Err(_) => raw_transcript.clone(),
                                     }
                                 } else {
-                                    raw_transcript
+                                    raw_transcript.clone()
                                 };
 
                                 // The final transcript is inserted natively before
@@ -413,7 +447,8 @@ async fn run_realtime_session(
                                     "transcription-completed",
                                     json!({
                                         "itemId": event.get("item_id").and_then(Value::as_str),
-                                        "transcript": transcript
+                                        "transcript": transcript,
+                                        "rawTranscript": raw_transcript
                                     }),
                                 );
                                 crate::text_insertion::insert_final_transcript(&app, &transcript).await;

@@ -13,6 +13,7 @@ type DictationPageProps = {
   audioReactiveStyle: AudioReactiveStyle
   apiKeyConfigured: boolean | null
   transcript: string
+  rawTranscript: string
   transcriptPartial: string
   transcriptionStatus: TranscriptionStatus
   textInsertionResult: TextInsertionResult | null
@@ -25,6 +26,7 @@ type DictationPageProps = {
   wavExportError: string | null
   onMicrophoneClick: () => void
   onCopyTranscript: () => void
+  onCopyRawTranscript: () => void
   onExportAudio: () => void
   onOpenSettings: () => void
 }
@@ -41,6 +43,7 @@ export default function DictationPage({
   audioReactiveStyle,
   apiKeyConfigured,
   transcript,
+  rawTranscript,
   transcriptPartial,
   transcriptionStatus,
   textInsertionResult,
@@ -53,6 +56,7 @@ export default function DictationPage({
   wavExportError,
   onMicrophoneClick,
   onCopyTranscript,
+  onCopyRawTranscript,
   onExportAudio,
   onOpenSettings,
 }: DictationPageProps) {
@@ -156,6 +160,18 @@ export default function DictationPage({
           )}
           {transcriptionStatus === 'finalizing' && <small className="transcript-processing">Finishing your transcript…</small>}
         </div>
+
+        {rawTranscript && rawTranscript !== transcript && (
+          <details className="raw-transcript-details">
+            <summary>View original transcription</summary>
+            <div className="raw-transcript-body">
+              <p>{rawTranscript}</p>
+              <button className="secondary-button copy-button" type="button" onClick={onCopyRawTranscript}>
+                <Copy size={14} /> Copy original
+              </button>
+            </div>
+          </details>
+        )}
 
         <div className="transcript-footer">
           <span className="transcript-word-count">{transcript.trim() ? `${transcript.trim().split(/\s+/).length} words` : 'No transcript yet'}</span>

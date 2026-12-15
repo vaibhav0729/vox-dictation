@@ -1,5 +1,5 @@
 import type { FormEvent, Dispatch, SetStateAction } from 'react'
-import { Eye, EyeOff, Monitor, Moon, ShieldCheck, Sun, Volume2, WandSparkles } from 'lucide-react'
+import { AlignLeft, Eye, EyeOff, Monitor, Moon, ShieldCheck, Sun, Volume2, WandSparkles } from 'lucide-react'
 import type { ThemeMode } from '../types'
 
 type SettingsPageProps = {
@@ -20,6 +20,8 @@ type SettingsPageProps = {
   setDictationSoundsEnabled: (value: boolean) => void
   transcriptCleanupEnabled: boolean
   setTranscriptCleanupEnabled: (value: boolean) => void
+  faithfulModeEnabled: boolean
+  setFaithfulModeEnabled: (value: boolean) => void
 }
 
 function ThemeIcon({ theme }: { theme: ThemeMode }) {
@@ -45,6 +47,8 @@ export default function SettingsPage({
   setDictationSoundsEnabled,
   transcriptCleanupEnabled,
   setTranscriptCleanupEnabled,
+  faithfulModeEnabled,
+  setFaithfulModeEnabled,
 }: SettingsPageProps) {
   return (
     <div className="settings-page">
@@ -195,6 +199,22 @@ export default function SettingsPage({
                 type="checkbox"
                 checked={transcriptCleanupEnabled}
                 onChange={(event) => setTranscriptCleanupEnabled(event.target.checked)}
+              />
+              <span className="switch-track" />
+            </label>
+          </div>
+          <div className="preference-row">
+            <div className="preference-icon"><AlignLeft size={16} /></div>
+            <div className="preference-copy">
+              <strong>Faithful mode</strong>
+              <span>Keep recognized words and their order; add only basic punctuation. Requires transcript cleanup.</span>
+            </div>
+            <label className={`switch ${!transcriptCleanupEnabled ? 'switch-disabled' : ''}`} aria-label="Use faithful transcript mode">
+              <input
+                type="checkbox"
+                checked={faithfulModeEnabled}
+                disabled={!transcriptCleanupEnabled}
+                onChange={(event) => setFaithfulModeEnabled(event.target.checked)}
               />
               <span className="switch-track" />
             </label>

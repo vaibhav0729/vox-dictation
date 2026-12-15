@@ -27,6 +27,7 @@ type TranscriptionDeltaEvent = {
 type TranscriptionCompletedEvent = {
   itemId?: string | null
   transcript: string
+  rawTranscript?: string
 }
 
 type PendingUsageSession = {
@@ -100,6 +101,7 @@ export default function useVoxController() {
   const [transcriptionStatus, setTranscriptionStatus] =
     useState<TranscriptionStatus>('idle')
   const [transcript, setTranscript] = useState('')
+  const [rawTranscript, setRawTranscript] = useState('')
   const [transcriptPartial, setTranscriptPartial] = useState('')
   const [transcriptionError, setTranscriptionError] = useState<string | null>(null)
   const [textInsertionResult, setTextInsertionResult] =
@@ -118,6 +120,23 @@ export default function useVoxController() {
       return true
     }
   })
+  const [faithfulModeEnabled, setFaithfulModeEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('vox.faithfulModeEnabled') === 'true'
+    } catch {
+      return false
+    }
+  })
+  const [personalVocabulary, setPersonalVocabulary] = useState<string[]>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('vox.personalVocabulary') ?? '[]')
+      return Array.isArray(stored)
+        ? stored.filter((term): term is string => typeof term === 'string').map((term) => term.trim()).filter(Boolean).slice(0, 100)
+        : []
+    } catch {
+      return []
+    }
+  })
 
   useEffect(() => {
     try {
@@ -134,6 +153,22 @@ export default function useVoxController() {
       // Keep the current session preference if local storage is unavailable.
     }
   }, [transcriptCleanupEnabled])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('vox.faithfulModeEnabled', String(faithfulModeEnabled))
+    } catch {
+      // Keep the selected mode for the current session if storage is unavailable.
+    }
+  }, [faithfulModeEnabled])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('vox.personalVocabulary', JSON.stringify(personalVocabulary))
+    } catch {
+      // Keep the active vocabulary in memory if local storage is unavailable.
+    }
+  }, [personalVocabulary])
 
   useEffect(() => {
     try {
@@ -219,6 +254,7 @@ export default function useVoxController() {
         setTextInsertionResult(null)
         setTranscriptionStatus('connecting')
         setTranscript('')
+        setRawTranscript('')
         setTranscriptPartial('')
         setExportedWavPath(null)
         setWavExportError(null)
@@ -239,7 +275,12 @@ export default function useVoxController() {
           }
 
           // Establish and configure the authenticated Realtime session first.
-          await invoke('start_transcription', { source, polishTranscript: transcriptCleanupEnabled })
+          await invoke('start_transcription', {
+            source,
+            polishTranscript: transcriptCleanupEnabled,
+            personalVocabulary: transcriptCleanupEnabled && !faithfulModeEnabled ? personalVocabulary : [],
+            faithfulMode: transcriptCleanupEnabled && faithfulModeEnabled,
+          })
           transcriptionStarted = true
           setTranscriptionStatus('connected')
 
@@ -295,7 +336,7 @@ export default function useVoxController() {
         }
       })
     },
-    [apiKeyConfigured, dictationSoundsEnabled, enqueueCaptureCommand, transcriptCleanupEnabled, usageData.appAttributionEnabled],
+    [apiKeyConfigured, dictationSoundsEnabled, enqueueCaptureCommand, faithfulModeEnabled, personalVocabulary, transcriptCleanupEnabled, usageData.appAttributionEnabled],
   )
 
   const stopCapture = useCallback(
@@ -390,14 +431,14 @@ export default function useVoxController() {
   )
 
 
-  const copyTranscriptToClipboard = async () => {
-    if (!transcript.trim()) return
+  const copyTranscriptToClipboard = async (text = transcript, label = 'Transcript') => {
+    if (!text.trim()) return
 
     try {
-      await invoke('copy_transcript_to_clipboard', { transcript })
+      await invoke('copy_transcript_to_clipboard', { transcript: text })
       setTextInsertionResult({
         status: 'copied',
-        message: 'Transcript copied to the clipboard.'
+        message: `${label} copied to the clipboard.`
       })
     } catch (error) {
       setTextInsertionResult({
@@ -600,6 +641,7 @@ export default function useVoxController() {
             if (disposed) return
             latestTranscriptionErrorRef.current = null
             setTranscript(event.payload.transcript)
+            setRawTranscript(event.payload.rawTranscript ?? event.payload.transcript)
             const pendingUsage = usageCompletionQueueRef.current[0] ?? activeUsageSessionRef.current
             if (pendingUsage) {
               pendingUsage.wordsEstimate = estimatedWordCount(event.payload.transcript)
@@ -756,6 +798,10 @@ export default function useVoxController() {
     setDictationSoundsEnabled,
     transcriptCleanupEnabled,
     setTranscriptCleanupEnabled,
+    faithfulModeEnabled,
+    setFaithfulModeEnabled,
+    personalVocabulary,
+    setPersonalVocabulary,
     usageData,
     usageError,
     appUsage,
@@ -771,6 +817,7 @@ export default function useVoxController() {
     waveformHeights,
     audioReactiveStyle,
     transcript,
+    rawTranscript,
     transcriptPartial,
     transcriptionStatus,
     textInsertionResult,
