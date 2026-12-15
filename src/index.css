@@ -1,9 +1,5 @@
-@import url('https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;600;700;800&display=swap');
-
 :root {
-  font-family: Roboto, 'Segoe UI', sans-serif;
-  color: #111827;
-  background: #F4F7FB;
+  font-family: "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -14,4 +10,4 @@
 html, body, #root { width: 100%; min-width: 760px; height: 100%; min-height: 100%; margin: 0; }
 body { overflow: hidden; }
 button, input { font: inherit; }
-::selection { color: #fff; background: #115EF3; }
+button { -webkit-tap-highlight-color: transparent; }

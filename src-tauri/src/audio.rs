@@ -658,6 +658,16 @@ pub fn get_last_capture_summary(
     Ok(completed.as_ref().map(|audio| audio.summary.clone()))
 }
 
+#[tauri::command]
+pub fn discard_last_capture(state: State<'_, AudioState>) -> Result<(), String> {
+    let mut completed = state
+        .completed
+        .lock()
+        .map_err(|_| "Completed audio state is unavailable".to_string())?;
+    *completed = None;
+    Ok(())
+}
+
 /// Writes a canonical PCM16 WAV header for mono 24 kHz audio.
 fn write_pcm16_wav_header(writer: &mut impl Write, data_size: u32) -> std::io::Result<()> {
     let riff_size = data_size + 36;

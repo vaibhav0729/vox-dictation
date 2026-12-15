@@ -12,6 +12,8 @@ static CLIPBOARD_OPERATION_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Default)]
 pub struct TextInsertionState {
     target_window: Mutex<Option<isize>>,
+    captured_app_name: Mutex<Option<String>>,
+    captured_app_executable: Mutex<Option<std::path::PathBuf>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,15 +42,44 @@ enum PasteOutcome {
 impl TextInsertionState {
     /// Captures the current foreground application, excluding Vox itself.
     /// Called by the native global-shortcut handler before the UI is notified.
-    pub(crate) fn capture_foreground_target(&self) -> Result<(), String> {
+    pub(crate) fn capture_foreground_target(&self, capture_app_info: bool) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
             let target = windows::foreground_external_window();
-            let mut current = self
+            // Preserve the paste destination immediately; app metadata lookup
+            // must never hold up the foreground-target capture path.
+            *self
                 .target_window
                 .lock()
-                .map_err(|_| "Text insertion state lock is unavailable".to_string())?;
-            *current = target;
+                .map_err(|_| "Text insertion state lock is unavailable".to_string())? = target;
+            let (app_name, app_executable) = if capture_app_info {
+                target
+                    .and_then(|handle| {
+                        windows::target_process_path(handle as windows_sys::Win32::Foundation::HWND)
+                    })
+                    .map(|path| {
+                        let process_name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        (
+                            Some(windows::display_process_name(&process_name)),
+                            Some(path),
+                        )
+                    })
+                    .unwrap_or((None, None))
+            } else {
+                (None, None)
+            };
+            *self
+                .captured_app_name
+                .lock()
+                .map_err(|_| "Text insertion state lock is unavailable".to_string())? = app_name;
+            *self
+                .captured_app_executable
+                .lock()
+                .map_err(|_| "Text insertion state lock is unavailable".to_string())? =
+                app_executable;
             Ok(())
         }
 
@@ -59,7 +90,39 @@ impl TextInsertionState {
                 .lock()
                 .map_err(|_| "Text insertion state lock is unavailable".to_string())?;
             *current = None;
+            *self
+                .captured_app_name
+                .lock()
+                .map_err(|_| "Text insertion state lock is unavailable".to_string())? = None;
+            *self
+                .captured_app_executable
+                .lock()
+                .map_err(|_| "Text insertion state lock is unavailable".to_string())? = None;
             Err("Native text insertion is currently supported on Windows only".to_string())
+        }
+    }
+
+    pub(crate) fn captured_app_name(&self) -> Result<Option<String>, String> {
+        self.captured_app_name
+            .lock()
+            .map(|name| name.clone())
+            .map_err(|_| "Text insertion state lock is unavailable".to_string())
+    }
+
+    pub(crate) fn captured_app_icon(&self) -> Result<Option<String>, String> {
+        let path = self
+            .captured_app_executable
+            .lock()
+            .map_err(|_| "Text insertion state lock is unavailable".to_string())?
+            .clone();
+        #[cfg(target_os = "windows")]
+        {
+            Ok(path.and_then(|path| windows::app_icon_data_url(&path)))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = path;
+            Ok(None)
         }
     }
 
@@ -69,6 +132,14 @@ impl TextInsertionState {
             .lock()
             .map_err(|_| "Text insertion state lock is unavailable".to_string())?;
         *current = None;
+        *self
+            .captured_app_name
+            .lock()
+            .map_err(|_| "Text insertion state lock is unavailable".to_string())? = None;
+        *self
+            .captured_app_executable
+            .lock()
+            .map_err(|_| "Text insertion state lock is unavailable".to_string())? = None;
         Ok(())
     }
 
@@ -230,9 +301,14 @@ mod windows {
     };
 
     use super::{CLIPBOARD_OPERATION_LOCK, PasteFailure, PasteOutcome};
+    use base64::Engine as _;
     use tauri::{AppHandle, Manager};
     use windows_sys::Win32::{
         Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND},
+        Graphics::Gdi::{
+            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS,
+            DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC,
+        },
         System::{
             DataExchange::{
                 CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats,
@@ -240,6 +316,7 @@ mod windows {
                 RegisterClipboardFormatW, SetClipboardData,
             },
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
+            Ole::{OleFlushClipboard, OleInitialize, OleUninitialize},
             Threading::{
                 GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
                 QueryFullProcessImageNameW,
@@ -250,7 +327,9 @@ mod windows {
                 INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL,
                 VK_V,
             },
-            WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsWindow},
+            WindowsAndMessaging::{
+                GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+            },
         },
     };
 
@@ -258,11 +337,11 @@ mod windows {
     const MAX_CLIPBOARD_FORMATS: usize = 128;
     const MAX_CLIPBOARD_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
     const MAX_SINGLE_FORMAT_BYTES: usize = 32 * 1024 * 1024;
-    const OPEN_CLIPBOARD_ATTEMPTS: usize = 10;
-    const OPEN_CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(10);
+    const OPEN_CLIPBOARD_ATTEMPTS: usize = 50;
+    const OPEN_CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(20);
 
-    // GDI/object-backed formats cannot safely be duplicated by copying an
-    // HGLOBAL byte buffer. Abort before EmptyClipboard if any are present.
+    // CF_BITMAP is snapshotted as pixels and reconstructed; the remaining
+    // object-backed formats cannot safely be duplicated by copying HGLOBAL.
     const CF_BITMAP: u32 = 2;
     const CF_METAFILEPICT: u32 = 3;
     const CF_PALETTE: u32 = 9;
@@ -274,11 +353,12 @@ mod windows {
 
     const REMOTE_APP_RESTORE_DELAY: Duration = Duration::from_secs(5);
     const OFFICE_APP_RESTORE_DELAY: Duration = Duration::from_secs(3);
-    const DEFAULT_RESTORE_DELAY: Duration = Duration::from_millis(500);
+    const DEFAULT_RESTORE_DELAY: Duration = Duration::from_secs(1);
 
     struct ClipboardFormatSnapshot {
         format: u32,
         bytes: Vec<u8>,
+        bitmap_dimensions: Option<(i32, i32)>,
     }
 
     struct OwnedGlobalBlock {
@@ -357,6 +437,122 @@ mod windows {
         }
     }
 
+    enum OwnedClipboardBlock {
+        Global(OwnedGlobalBlock),
+        Bitmap(OwnedBitmapBlock),
+    }
+
+    struct OwnedBitmapBlock {
+        handle: windows_sys::Win32::Graphics::Gdi::HBITMAP,
+        transferred_to_clipboard: bool,
+    }
+
+    impl OwnedClipboardBlock {
+        fn from_snapshot(snapshot: &ClipboardFormatSnapshot) -> Result<Self, String> {
+            if snapshot.format == CF_BITMAP {
+                let (width, height) = snapshot.bitmap_dimensions.ok_or_else(|| {
+                    "The clipboard bitmap dimensions were unavailable.".to_string()
+                })?;
+                OwnedBitmapBlock::from_pixels(width, height, &snapshot.bytes).map(Self::Bitmap)
+            } else {
+                OwnedGlobalBlock::from_bytes(snapshot.format, &snapshot.bytes).map(Self::Global)
+            }
+        }
+
+        fn transfer_to_clipboard(&mut self) -> Result<(), String> {
+            match self {
+                Self::Global(block) => block.transfer_to_clipboard(),
+                Self::Bitmap(block) => block.transfer_to_clipboard(),
+            }
+        }
+    }
+
+    impl OwnedBitmapBlock {
+        fn from_pixels(width: i32, height: i32, pixels: &[u8]) -> Result<Self, String> {
+            let expected_size = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|size| size.checked_mul(4))
+                .ok_or_else(|| "The clipboard bitmap is too large to preserve.".to_string())?;
+            if width <= 0 || height <= 0 || expected_size != pixels.len() {
+                return Err(
+                    "The clipboard bitmap data was invalid; Vox left it unchanged.".to_string(),
+                );
+            }
+
+            let mut info = BITMAPINFO::default();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            };
+            let hdc = unsafe { GetDC(std::ptr::null_mut()) };
+            if hdc.is_null() {
+                return Err(
+                    "Windows could not create a device context to preserve the clipboard image."
+                        .to_string(),
+                );
+            }
+            let mut bits = std::ptr::null_mut();
+            // SAFETY: info describes a 32-bit DIB and bits is a writable output pointer.
+            let handle = unsafe {
+                CreateDIBSection(
+                    hdc,
+                    &info,
+                    DIB_RGB_COLORS,
+                    &mut bits,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            unsafe { ReleaseDC(std::ptr::null_mut(), hdc) };
+            if handle.is_null() || bits.is_null() {
+                if !handle.is_null() {
+                    unsafe {
+                        DeleteObject(handle.cast());
+                    }
+                }
+                return Err(
+                    "Windows could not allocate a bitmap to preserve the clipboard image."
+                        .to_string(),
+                );
+            }
+
+            // SAFETY: CreateDIBSection allocated at least expected_size writable bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), expected_size);
+            }
+            Ok(Self {
+                handle,
+                transferred_to_clipboard: false,
+            })
+        }
+
+        fn transfer_to_clipboard(&mut self) -> Result<(), String> {
+            // SAFETY: the clipboard is open and the bitmap handle is owned here.
+            let result = unsafe { SetClipboardData(CF_BITMAP, self.handle as HANDLE) };
+            if result.is_null() {
+                return Err("Windows rejected the restored clipboard bitmap.".to_string());
+            }
+            self.transferred_to_clipboard = true;
+            Ok(())
+        }
+    }
+
+    impl Drop for OwnedBitmapBlock {
+        fn drop(&mut self) {
+            if !self.transferred_to_clipboard && !self.handle.is_null() {
+                // SAFETY: the bitmap is still owned by this block.
+                unsafe {
+                    DeleteObject(self.handle.cast());
+                }
+            }
+        }
+    }
+
     struct ClipboardGuard;
 
     impl ClipboardGuard {
@@ -389,7 +585,35 @@ mod windows {
         owner: HWND,
         sequence_after_publish: u32,
         restore_allowed: bool,
-        restore_blocks: Vec<OwnedGlobalBlock>,
+        restore: ClipboardRestore,
+    }
+
+    enum ClipboardRestore {
+        Formats(Vec<OwnedClipboardBlock>),
+        Overwrite,
+    }
+
+    enum ClipboardRestoreResult {
+        Restored,
+        Changed,
+        Replaced,
+    }
+
+    struct OleApartment;
+
+    impl OleApartment {
+        fn initialize() -> Option<Self> {
+            // SAFETY: OLE is initialized on a dedicated thread and uninitialized
+            // by Drop on that same thread.
+            (unsafe { OleInitialize(std::ptr::null()) } >= 0).then_some(Self)
+        }
+    }
+
+    impl Drop for OleApartment {
+        fn drop(&mut self) {
+            // SAFETY: this balances a successful OleInitialize on this thread.
+            unsafe { OleUninitialize() };
+        }
     }
 
     pub(super) fn foreground_external_window() -> Option<isize> {
@@ -415,6 +639,39 @@ mod windows {
         target_handle: isize,
         transcript: &str,
     ) -> Result<PasteOutcome, PasteFailure> {
+        // OLE clipboard calls require an initialized STA. Tokio's blocking
+        // pool does not promise that apartment model, so isolate this short
+        // transaction on a thread that initializes OLE itself.
+        let app = app.clone();
+        let transcript = transcript.to_string();
+        thread::Builder::new()
+            .name("vox-clipboard-sta".to_string())
+            .spawn(move || {
+                let apartment = OleApartment::initialize();
+                let result = paste_with_clipboard_transaction_on_sta(
+                    &app,
+                    target_handle,
+                    &transcript,
+                    apartment.is_some(),
+                );
+                drop(apartment);
+                result
+            })
+            .map_err(|error| PasteFailure::ClipboardUntouched(format!(
+                "Vox could not start its clipboard worker: {error}"
+            )))?
+            .join()
+            .unwrap_or_else(|_| Err(PasteFailure::ClipboardUntouched(
+                "Vox's clipboard worker stopped unexpectedly. The original clipboard was left untouched.".to_string(),
+            )))
+    }
+
+    fn paste_with_clipboard_transaction_on_sta(
+        app: &AppHandle,
+        target_handle: isize,
+        transcript: &str,
+        ole_available: bool,
+    ) -> Result<PasteOutcome, PasteFailure> {
         let _transaction_guard = CLIPBOARD_OPERATION_LOCK.lock().map_err(|_| {
             PasteFailure::ClipboardUntouched(
                 "Clipboard transaction lock is unavailable.".to_string(),
@@ -422,10 +679,11 @@ mod windows {
         })?;
 
         let target = target_handle as HWND;
+        restore_target_if_vox_is_foreground(target);
         ensure_target_is_foreground(target).map_err(PasteFailure::ClipboardUntouched)?;
 
         let owner = vox_window_handle(app).map_err(PasteFailure::ClipboardUntouched)?;
-        let mut transaction = begin_clipboard_transaction(owner, transcript)?;
+        let mut transaction = begin_clipboard_transaction(owner, transcript, ole_available)?;
 
         let process_name = target_process_name(target)
             .unwrap_or_default()
@@ -450,6 +708,7 @@ mod windows {
         }
         transaction.sequence_after_publish = verified_sequence;
 
+        restore_target_if_vox_is_foreground(target);
         ensure_target_is_foreground(target).map_err(PasteFailure::TranscriptLeftOnClipboard)?;
 
         // Last-moment check. If a clipboard manager touched the sequence, verify
@@ -500,8 +759,11 @@ mod windows {
         }
 
         match transaction.restore_if_unchanged() {
-            Ok(true) => Ok(PasteOutcome::Restored),
-            Ok(false) => Ok(PasteOutcome::ClipboardChanged),
+            Ok(ClipboardRestoreResult::Restored) => Ok(PasteOutcome::Restored),
+            Ok(ClipboardRestoreResult::Changed) => Ok(PasteOutcome::ClipboardChanged),
+            Ok(ClipboardRestoreResult::Replaced) => Ok(PasteOutcome::TranscriptLeftOnClipboard(
+                "Vox sent the paste shortcut but could not restore the original clipboard. The transcript was left on the clipboard.".to_string(),
+            )),
             Err(reason) => Ok(PasteOutcome::RestoreFailed(reason)),
         }
     }
@@ -537,26 +799,72 @@ mod windows {
         Ok(())
     }
 
+    /// If the overlay briefly became foreground, return focus to the original
+    /// target before pasting. Never steal focus from a different external app.
+    fn restore_target_if_vox_is_foreground(target: HWND) {
+        // SAFETY: these calls inspect process IDs and request activation for
+        // the captured target only when a Vox-owned window currently has focus.
+        unsafe {
+            if target.is_null() || IsWindow(target) == 0 {
+                return;
+            }
+            let foreground = GetForegroundWindow();
+            if foreground.is_null() || foreground == target {
+                return;
+            }
+            let mut foreground_process = 0_u32;
+            GetWindowThreadProcessId(foreground, &mut foreground_process);
+            if foreground_process == GetCurrentProcessId() {
+                let _ = SetForegroundWindow(target);
+            }
+        }
+    }
+
     fn begin_clipboard_transaction(
         owner: HWND,
         transcript: &str,
+        ole_available: bool,
     ) -> Result<ClipboardTransaction, PasteFailure> {
+        // Materialize delayed OLE formats before opening the clipboard. The
+        // sequence number below is sampled afterward because flushing may
+        // legitimately update clipboard ownership/sequence metadata.
+        if ole_available {
+            // SAFETY: this worker initialized an OLE STA. Failure is non-fatal;
+            // snapshotting continues and unsupported data uses overwrite fallback.
+            let _ = unsafe { OleFlushClipboard() };
+        }
+
         let clipboard_guard =
             ClipboardGuard::open(owner).map_err(PasteFailure::ClipboardUntouched)?;
-        let snapshot = snapshot_open_clipboard().map_err(PasteFailure::ClipboardUntouched)?;
+        let sequence_before = unsafe { GetClipboardSequenceNumber() };
+        let snapshot = snapshot_open_clipboard();
+        let restore_formats = snapshot.ok().and_then(|snapshot| {
+            let mut blocks = Vec::with_capacity(snapshot.len());
+            for entry in &snapshot {
+                blocks.push(OwnedClipboardBlock::from_snapshot(entry).ok()?);
+            }
+            Some(blocks)
+        });
+        drop(clipboard_guard);
 
-        // Allocate all restoration memory before EmptyClipboard. If allocation
-        // fails, the existing clipboard has not been modified.
-        let mut restore_blocks = Vec::with_capacity(snapshot.len());
-        for entry in &snapshot {
-            restore_blocks.push(
-                OwnedGlobalBlock::from_bytes(entry.format, &entry.bytes)
-                    .map_err(PasteFailure::ClipboardUntouched)?,
-            );
-        }
+        // If formats still cannot be safely represented, continue and leave
+        // Vox's transcript on the clipboard instead of aborting dictation.
+        let mut restore = if let Some(blocks) = restore_formats {
+            ClipboardRestore::Formats(blocks)
+        } else {
+            ClipboardRestore::Overwrite
+        };
 
         let mut transcript_blocks = build_transcript_clipboard_blocks(transcript)
             .map_err(PasteFailure::ClipboardUntouched)?;
+
+        let clipboard_guard =
+            ClipboardGuard::open(owner).map_err(PasteFailure::ClipboardUntouched)?;
+        if unsafe { GetClipboardSequenceNumber() } != sequence_before {
+            return Err(PasteFailure::ClipboardUntouched(
+                "The clipboard changed before Vox could publish the transcript. Vox left it untouched; try dictating again.".to_string(),
+            ));
+        }
 
         // EmptyClipboard assigns ownership to the HWND passed to OpenClipboard.
         // It is essential that this is Vox's own HWND, not NULL or the target's.
@@ -569,7 +877,13 @@ mod windows {
 
         for block in &mut transcript_blocks {
             if let Err(error) = block.transfer_to_clipboard() {
-                let restore_result = restore_blocks_while_open(&mut restore_blocks);
+                let restore_result = match &mut restore {
+                    ClipboardRestore::Formats(blocks) => restore_blocks_while_open(blocks),
+                    ClipboardRestore::Overwrite => Err(
+                        "the previous clipboard was replaced as the authorized fallback"
+                            .to_string(),
+                    ),
+                };
                 return match restore_result {
                     Ok(()) => Err(PasteFailure::ClipboardUntouched(format!(
                         "{error} Vox restored the original clipboard."
@@ -595,7 +909,7 @@ mod windows {
             owner,
             sequence_after_publish,
             restore_allowed: true,
-            restore_blocks,
+            restore,
         })
     }
 
@@ -694,6 +1008,84 @@ mod windows {
         Ok(actual_text == normalized_expected)
     }
 
+    fn snapshot_bitmap(
+        bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP,
+    ) -> Result<((i32, i32), Vec<u8>), String> {
+        let mut dimensions = BITMAP::default();
+        // SAFETY: dimensions is a writable BITMAP output structure.
+        let copied = unsafe {
+            GetObjectW(
+                bitmap.cast(),
+                size_of::<BITMAP>() as i32,
+                (&mut dimensions as *mut BITMAP).cast(),
+            )
+        };
+        if copied != size_of::<BITMAP>() as i32
+            || dimensions.bmWidth <= 0
+            || dimensions.bmHeight <= 0
+        {
+            return Err(
+                "Windows could not read the image from the clipboard. Vox left it unchanged."
+                    .to_string(),
+            );
+        }
+
+        let width = dimensions.bmWidth;
+        let height = dimensions.bmHeight;
+        let byte_count = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|size| size.checked_mul(4))
+            .ok_or_else(|| {
+                "The clipboard image is too large to preserve. Vox left it unchanged.".to_string()
+            })?;
+        if byte_count == 0 || byte_count > MAX_SINGLE_FORMAT_BYTES {
+            return Err(
+                "The clipboard image is too large to preserve safely. Vox left it unchanged."
+                    .to_string(),
+            );
+        }
+
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        };
+        let mut pixels = vec![0_u8; byte_count];
+        let hdc = unsafe { GetDC(std::ptr::null_mut()) };
+        if hdc.is_null() {
+            return Err(
+                "Windows could not read the clipboard image. Vox left it unchanged.".to_string(),
+            );
+        }
+        // SAFETY: the clipboard is open, bitmap is a clipboard-owned HBITMAP,
+        // and pixels is large enough for the requested 32-bit DIB.
+        let lines = unsafe {
+            GetDIBits(
+                hdc,
+                bitmap,
+                0,
+                height as u32,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe { ReleaseDC(std::ptr::null_mut(), hdc) };
+        if lines != height {
+            return Err(
+                "Windows could not copy every row of the clipboard image. Vox left it unchanged."
+                    .to_string(),
+            );
+        }
+
+        Ok(((width, height), pixels))
+    }
+
     fn snapshot_open_clipboard() -> Result<Vec<ClipboardFormatSnapshot>, String> {
         let expected_count = unsafe { CountClipboardFormats() };
         if expected_count < 0 || expected_count as usize > MAX_CLIPBOARD_FORMATS {
@@ -726,36 +1118,47 @@ mod windows {
                 ));
             }
 
-            // SAFETY: the format was checked against known non-HGLOBAL formats.
-            let size = unsafe { GlobalSize(handle as HGLOBAL) };
-            if size == 0 || size > MAX_SINGLE_FORMAT_BYTES {
-                return Err(format!(
-                    "Clipboard format {format} is not a supported memory-backed format or is too large. Vox left the clipboard unchanged."
-                ));
-            }
+            let (bytes, bitmap_dimensions) = if format == CF_BITMAP {
+                let (dimensions, pixels) = snapshot_bitmap(handle.cast())?;
+                (pixels, Some(dimensions))
+            } else {
+                // SAFETY: the format is represented by a clipboard-owned HGLOBAL.
+                let size = unsafe { GlobalSize(handle as HGLOBAL) };
+                if size == 0 || size > MAX_SINGLE_FORMAT_BYTES {
+                    return Err(format!(
+                        "Clipboard format {format} is not a supported memory-backed format or is too large. Vox left the clipboard unchanged."
+                    ));
+                }
 
+                // SAFETY: handle is a clipboard-owned HGLOBAL and the clipboard is
+                // open. Copy the bytes immediately; never retain the borrowed handle.
+                let source = unsafe { GlobalLock(handle as HGLOBAL) } as *const u8;
+                if source.is_null() {
+                    return Err(format!(
+                        "Could not lock clipboard format {format}. Vox left it unchanged."
+                    ));
+                }
+
+                let bytes = unsafe { std::slice::from_raw_parts(source, size).to_vec() };
+                // GlobalUnlock returns zero when the lock count reaches zero; that
+                // is the normal success case and its return value is not diagnostic.
+                unsafe {
+                    let _ = GlobalUnlock(handle as HGLOBAL);
+                }
+                (bytes, None)
+            };
+
+            let size = bytes.len();
             total_bytes = total_bytes.saturating_add(size);
             if total_bytes > MAX_CLIPBOARD_SNAPSHOT_BYTES {
                 return Err("The existing clipboard exceeds Vox's 64 MiB preservation limit. Vox left it unchanged.".to_string());
             }
 
-            // SAFETY: handle is a clipboard-owned HGLOBAL and the clipboard is
-            // open. Copy the bytes immediately; never retain the borrowed handle.
-            let source = unsafe { GlobalLock(handle as HGLOBAL) } as *const u8;
-            if source.is_null() {
-                return Err(format!(
-                    "Could not lock clipboard format {format}. Vox left it unchanged."
-                ));
-            }
-
-            let bytes = unsafe { std::slice::from_raw_parts(source, size).to_vec() };
-            // GlobalUnlock returns zero when the lock count reaches zero; that
-            // is the normal success case and its return value is not diagnostic.
-            unsafe {
-                let _ = GlobalUnlock(handle as HGLOBAL);
-            }
-
-            snapshots.push(ClipboardFormatSnapshot { format, bytes });
+            snapshots.push(ClipboardFormatSnapshot {
+                format,
+                bytes,
+                bitmap_dimensions,
+            });
         }
 
         if snapshots.len() != expected_count as usize {
@@ -768,8 +1171,7 @@ mod windows {
     fn is_unsupported_handle_format(format: u32) -> bool {
         matches!(
             format,
-            CF_BITMAP
-                | CF_METAFILEPICT
+            CF_METAFILEPICT
                 | CF_PALETTE
                 | CF_ENHMETAFILE
                 | CF_OWNERDISPLAY
@@ -831,7 +1233,7 @@ mod windows {
         OwnedGlobalBlock::from_bytes(format, value)
     }
 
-    fn restore_blocks_while_open(blocks: &mut [OwnedGlobalBlock]) -> Result<(), String> {
+    fn restore_blocks_while_open(blocks: &mut [OwnedClipboardBlock]) -> Result<(), String> {
         if unsafe { EmptyClipboard() } == 0 {
             return Err("Windows could not empty the temporary clipboard contents.".to_string());
         }
@@ -843,24 +1245,27 @@ mod windows {
     }
 
     impl ClipboardTransaction {
-        fn restore_if_unchanged(&mut self) -> Result<bool, String> {
+        fn restore_if_unchanged(&mut self) -> Result<ClipboardRestoreResult, String> {
             if !self.restore_allowed {
-                return Ok(false);
+                return Ok(ClipboardRestoreResult::Changed);
             }
 
             // Check before opening, then again while the clipboard is locked.
             // The second check prevents a race with a user's copy operation.
             if unsafe { GetClipboardSequenceNumber() } != self.sequence_after_publish {
-                return Ok(false);
+                return Ok(ClipboardRestoreResult::Changed);
             }
-
-            let _clipboard = ClipboardGuard::open(self.owner)?;
-            if unsafe { GetClipboardSequenceNumber() } != self.sequence_after_publish {
-                return Ok(false);
+            match &mut self.restore {
+                ClipboardRestore::Formats(blocks) => {
+                    let _clipboard = ClipboardGuard::open(self.owner)?;
+                    if unsafe { GetClipboardSequenceNumber() } != self.sequence_after_publish {
+                        return Ok(ClipboardRestoreResult::Changed);
+                    }
+                    restore_blocks_while_open(blocks)?;
+                    Ok(ClipboardRestoreResult::Restored)
+                }
+                ClipboardRestore::Overwrite => Ok(ClipboardRestoreResult::Replaced),
             }
-
-            restore_blocks_while_open(&mut self.restore_blocks)?;
-            Ok(true)
         }
     }
 
@@ -886,7 +1291,7 @@ mod windows {
         }
     }
 
-    fn target_process_name(target: HWND) -> Option<String> {
+    pub(super) fn target_process_path(target: HWND) -> Option<std::path::PathBuf> {
         let mut process_id = 0_u32;
         // SAFETY: target is a window handle captured from the foreground window.
         unsafe {
@@ -917,11 +1322,174 @@ mod windows {
             return None;
         }
 
-        let full_path = String::from_utf16_lossy(&path[..length as usize]);
-        full_path
-            .rsplit(|character| character == '\\' || character == '/')
-            .next()
-            .map(str::to_string)
+        Some(std::path::PathBuf::from(String::from_utf16_lossy(
+            &path[..length as usize],
+        )))
+    }
+
+    pub(super) fn target_process_name(target: HWND) -> Option<String> {
+        target_process_path(target).and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+    }
+
+    pub(super) fn app_icon_data_url(path: &std::path::Path) -> Option<String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::{
+            Graphics::Gdi::{
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+                GetDIBits, ReleaseDC,
+            },
+            UI::{
+                Shell::{SHFILEINFOW, SHGFI_ICON, SHGetFileInfoW},
+                WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO},
+            },
+        };
+
+        let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut file_info: SHFILEINFOW = unsafe { std::mem::zeroed() };
+        // SAFETY: the path is NUL terminated and file_info has the documented size.
+        let result = unsafe {
+            SHGetFileInfoW(
+                wide_path.as_ptr(),
+                0,
+                &mut file_info,
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON,
+            )
+        };
+        if result == 0 || file_info.hIcon.is_null() {
+            return None;
+        }
+
+        let mut icon_info: ICONINFO = unsafe { std::mem::zeroed() };
+        // SAFETY: icon_info is a writable output structure and hIcon is owned below.
+        let got_icon = unsafe { GetIconInfo(file_info.hIcon, &mut icon_info) };
+        let pixels = if got_icon != 0 && !icon_info.hbmColor.is_null() {
+            let mut info = BITMAPINFO::default();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 32,
+                biHeight: -32,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            };
+            let mut pixels = vec![0_u8; 32 * 32 * 4];
+            // SAFETY: pixels has room for a 32x32x32-bit DIB and info describes it.
+            let hdc = unsafe { GetDC(std::ptr::null_mut()) };
+            let copied = if hdc.is_null() {
+                0
+            } else {
+                let copied = unsafe {
+                    GetDIBits(
+                        hdc,
+                        icon_info.hbmColor,
+                        0,
+                        32,
+                        pixels.as_mut_ptr().cast(),
+                        &mut info,
+                        DIB_RGB_COLORS,
+                    )
+                };
+                unsafe { ReleaseDC(std::ptr::null_mut(), hdc) };
+                copied
+            };
+            if !icon_info.hbmColor.is_null() {
+                unsafe {
+                    DeleteObject(icon_info.hbmColor.cast());
+                }
+            }
+            if !icon_info.hbmMask.is_null() {
+                unsafe {
+                    DeleteObject(icon_info.hbmMask.cast());
+                }
+            }
+            (copied == 32).then_some(pixels)
+        } else {
+            if !icon_info.hbmColor.is_null() {
+                unsafe {
+                    DeleteObject(icon_info.hbmColor.cast());
+                }
+            }
+            if !icon_info.hbmMask.is_null() {
+                unsafe {
+                    DeleteObject(icon_info.hbmMask.cast());
+                }
+            }
+            None
+        };
+        // SAFETY: the shell icon handle is released after extraction.
+        unsafe {
+            DestroyIcon(file_info.hIcon);
+        }
+        let mut pixels = pixels?;
+        // Some older icons have no alpha channel; make their non-transparent pixels opaque.
+        if pixels.chunks_exact(4).all(|pixel| pixel[3] == 0) {
+            for pixel in pixels.chunks_exact_mut(4) {
+                if pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0 {
+                    pixel[3] = 255;
+                }
+            }
+        }
+        let data = bmp32_data(&pixels);
+        Some(format!(
+            "data:image/bmp;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(data)
+        ))
+    }
+
+    fn bmp32_data(pixels: &[u8]) -> Vec<u8> {
+        let pixel_offset = 54_u32;
+        let mut bmp = Vec::with_capacity(pixel_offset as usize + pixels.len());
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&(pixel_offset as usize + pixels.len()).to_le_bytes()[..4]);
+        bmp.extend_from_slice(&[0; 4]);
+        bmp.extend_from_slice(&pixel_offset.to_le_bytes());
+        bmp.extend_from_slice(&40_u32.to_le_bytes());
+        bmp.extend_from_slice(&32_i32.to_le_bytes());
+        bmp.extend_from_slice(&(-32_i32).to_le_bytes());
+        bmp.extend_from_slice(&1_u16.to_le_bytes());
+        bmp.extend_from_slice(&32_u16.to_le_bytes());
+        bmp.extend_from_slice(&0_u32.to_le_bytes());
+        bmp.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
+        bmp.extend_from_slice(&[0; 16]);
+        bmp.extend_from_slice(pixels);
+        bmp
+    }
+
+    pub(super) fn display_process_name(process_name: &str) -> String {
+        let stem = process_name
+            .strip_suffix(".exe")
+            .or_else(|| process_name.strip_suffix(".EXE"))
+            .unwrap_or(process_name);
+        match stem.to_ascii_lowercase().as_str() {
+            "chrome" => "Google Chrome".to_string(),
+            "msedge" => "Microsoft Edge".to_string(),
+            "firefox" => "Firefox".to_string(),
+            "code" => "Visual Studio Code".to_string(),
+            "cursor" => "Cursor".to_string(),
+            "notepad" => "Notepad".to_string(),
+            "winword" => "Microsoft Word".to_string(),
+            "outlook" => "Microsoft Outlook".to_string(),
+            "excel" => "Microsoft Excel".to_string(),
+            "powerpnt" => "Microsoft PowerPoint".to_string(),
+            "slack" => "Slack".to_string(),
+            "discord" => "Discord".to_string(),
+            "whatsapp" => "WhatsApp".to_string(),
+            "teams" => "Microsoft Teams".to_string(),
+            "zoom" => "Zoom".to_string(),
+            "obsidian" => "Obsidian".to_string(),
+            _ => {
+                let mut characters = stem.chars();
+                match characters.next() {
+                    Some(first) => first.to_uppercase().chain(characters).collect(),
+                    None => "Unknown app".to_string(),
+                }
+            }
+        }
     }
 
     /// Use the standard Windows paste shortcut for every target. VS Code,
@@ -1034,7 +1602,8 @@ mod windows {
 
         #[test]
         fn recognizes_object_backed_clipboard_formats_as_unsafe_to_duplicate() {
-            assert!(is_unsupported_handle_format(CF_BITMAP));
+            assert!(!is_unsupported_handle_format(CF_BITMAP));
+            assert!(is_unsupported_handle_format(CF_METAFILEPICT));
             assert!(is_unsupported_handle_format(CF_ENHMETAFILE));
             assert!(!is_unsupported_handle_format(CF_UNICODETEXT));
         }
@@ -1066,5 +1635,3 @@ mod tests {
         assert_eq!(value["message"], "Paste shortcut sent");
     }
 }
-
-

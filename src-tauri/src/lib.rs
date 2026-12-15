@@ -3,7 +3,9 @@ pub mod audio_processing;
 mod credentials;
 mod dictation_overlay;
 mod text_insertion;
+mod transcript_formatting;
 mod transcription;
+mod usage;
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -55,6 +57,7 @@ pub fn run() {
         .manage(AudioState::default())
         .manage(TranscriptionState::default())
         .manage(TextInsertionState::default())
+        .manage(usage::UsageState::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -65,9 +68,12 @@ pub fn run() {
                                 // event. Do not overwrite it on the second press
                                 // that stops an active transcription.
                                 if !app.state::<TranscriptionState>().is_active() {
-                                    if let Err(error) = app
-                                        .state::<TextInsertionState>()
-                                        .capture_foreground_target()
+                                    if let Err(error) =
+                                        app.state::<TextInsertionState>().capture_foreground_target(
+                                            app.state::<usage::UsageState>()
+                                                .app_attribution_enabled(app)
+                                                .unwrap_or(false),
+                                        )
                                     {
                                         eprintln!(
                                             "Could not capture text insertion target: {error}"
@@ -91,6 +97,7 @@ pub fn run() {
             audio::start_microphone,
             audio::stop_microphone,
             audio::get_last_capture_summary,
+            audio::discard_last_capture,
             audio::export_last_capture_wav,
             credentials::save_openai_api_key,
             credentials::has_openai_api_key,
@@ -101,9 +108,18 @@ pub fn run() {
             text_insertion::clear_text_insertion_target,
             text_insertion::copy_transcript_to_clipboard,
             dictation_overlay::show_dictation_overlay,
+            dictation_overlay::save_dictation_overlay_position,
             dictation_overlay::set_dictation_overlay_state,
+            dictation_overlay::request_dictation_stop,
+            dictation_overlay::request_dictation_cancel,
             dictation_overlay::hide_dictation_overlay,
-            dictation_overlay::play_dictation_sound
+            dictation_overlay::play_dictation_sound,
+            usage::get_usage_data,
+            usage::set_app_attribution,
+            usage::get_captured_app_name,
+            usage::get_captured_app_icon,
+            usage::record_usage_session,
+            usage::clear_usage_data
         ])
         .setup(move |app| {
             if cfg!(debug_assertions) {
@@ -114,16 +130,16 @@ pub fn run() {
                 )?;
             }
 
-            // Build the compact overlay once at startup. It stays hidden until
-            // dictation begins and is configured not to take focus or intercept
-            // pointer events from the destination application.
+            // Build the overlay once at startup. It stays hidden until
+            // dictation begins and does not take keyboard focus, while still
+            // accepting pointer input for Stop and drag controls.
             let overlay = tauri::WebviewWindowBuilder::new(
                 app,
                 "dictation-overlay",
                 tauri::WebviewUrl::App("index.html".into()),
             )
             .title("Vox Dictation")
-            .inner_size(352.0, 88.0)
+            .inner_size(380.0, 168.0)
             .resizable(false)
             .decorations(false)
             .transparent(true)
@@ -134,7 +150,7 @@ pub fn run() {
             .visible(false)
             .build()?;
 
-            overlay.set_ignore_cursor_events(true)?;
+            overlay.set_ignore_cursor_events(false)?;
             app.global_shortcut().register(push_to_talk)?;
 
             Ok(())

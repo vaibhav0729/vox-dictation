@@ -106,6 +106,7 @@ impl TranscriptionState {
 #[tauri::command]
 pub async fn start_transcription(
     source: String,
+    polish_transcript: bool,
     state: State<'_, TranscriptionState>,
     app: AppHandle,
 ) -> Result<(), String> {
@@ -235,7 +236,15 @@ pub async fn start_transcription(
 
     let event_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        run_realtime_session(socket, receiver, event_app, current, session_id).await;
+        run_realtime_session(
+            socket,
+            receiver,
+            event_app,
+            current,
+            session_id,
+            polish_transcript,
+        )
+        .await;
     });
 
     let _ = app.emit("transcription-status", "connected");
@@ -298,6 +307,7 @@ async fn run_realtime_session(
     app: AppHandle,
     current: Arc<Mutex<Option<SessionHandle>>>,
     session_id: u64,
+    polish_transcript: bool,
 ) {
     let (mut write, mut read) = socket.split();
     let mut committed = false;
@@ -373,11 +383,28 @@ async fn run_realtime_session(
                                 );
                             }
                             Some("conversation.item.input_audio_transcription.completed") => {
-                                let transcript = event
+                                let raw_transcript = event
                                     .get("transcript")
                                     .and_then(Value::as_str)
                                     .unwrap_or_default()
                                     .to_string();
+
+                                let transcript = if polish_transcript {
+                                    let _ = app.emit("transcription-status", "formatting");
+                                    let api_key = crate::credentials::load_openai_api_key();
+                                    match api_key {
+                                        Ok(api_key) => {
+                                            crate::transcript_formatting::format_transcript(
+                                                &api_key,
+                                                &raw_transcript,
+                                            )
+                                            .await
+                                        }
+                                        Err(_) => raw_transcript,
+                                    }
+                                } else {
+                                    raw_transcript
+                                };
 
                                 // The final transcript is inserted natively before
                                 // the session returns to its completed state.
@@ -391,6 +418,19 @@ async fn run_realtime_session(
                                 );
                                 crate::text_insertion::insert_final_transcript(&app, &transcript).await;
                                 terminal_status = "completed";
+                                break 'session;
+                            }
+                            Some("conversation.item.input_audio_transcription.failed") => {
+                                // Transcription failures use their own server
+                                // event; they do not arrive as a generic
+                                // Realtime `error` event. Surface the provider
+                                // reason and terminate this session so the UI
+                                // cannot remain stuck in "Finishing up".
+                                let _ = app.emit(
+                                    "transcription-error",
+                                    openai_error_message(&event),
+                                );
+                                terminal_status = "error";
                                 break 'session;
                             }
                             Some("error") => {

@@ -1,8 +1,8 @@
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 
 const OVERLAY_LABEL: &str = "dictation-overlay";
-const OVERLAY_WIDTH_LOGICAL: f64 = 352.0;
-const OVERLAY_HEIGHT_LOGICAL: f64 = 88.0;
+const OVERLAY_WIDTH_LOGICAL: f64 = 330.0;
+const OVERLAY_HEIGHT_LOGICAL: f64 = 190.0;
 const OVERLAY_GAP: i32 = 14;
 
 // PlaySoundW interprets the input pointer as an in-memory RIFF/WAVE image.
@@ -28,8 +28,17 @@ pub fn show_dictation_overlay(app: AppHandle) -> Result<(), String> {
         .get_webview_window(OVERLAY_LABEL)
         .ok_or_else(|| "The Vox dictation overlay window was not created.".to_string())?;
 
-    let (anchor_x, anchor_y) = active_caret_or_cursor_position();
-    let (x, y) = clamp_overlay_position(&app, anchor_x, anchor_y);
+    let saved_position = overlay_position_file(&app).ok().and_then(|path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|content| serde_json::from_str::<(i32, i32)>(&content).ok())
+    });
+    let (x, y) = if let Some((saved_x, saved_y)) = saved_position {
+        clamp_saved_position(&app, saved_x, saved_y)
+    } else {
+        let (anchor_x, anchor_y) = active_caret_or_cursor_position();
+        clamp_overlay_position(&app, anchor_x, anchor_y)
+    };
 
     window
         .set_position(PhysicalPosition::new(x, y))
@@ -44,6 +53,29 @@ pub fn show_dictation_overlay(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn save_dictation_overlay_position(x: i32, y: i32, app: AppHandle) -> Result<(), String> {
+    let path = overlay_position_file(&app)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Could not locate Vox data folder.".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|error| format!("Could not save overlay position: {error}"))?;
+    let content = serde_json::to_string(&(x, y))
+        .map_err(|error| format!("Could not save overlay position: {error}"))?;
+    std::fs::write(path, content)
+        .map_err(|error| format!("Could not save overlay position: {error}"))
+}
+
+fn overlay_position_file<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|path| path.join("dictation-overlay-position.json"))
+        .map_err(|error| format!("Could not locate Vox data folder: {error}"))
+}
+
+#[tauri::command]
 pub fn set_dictation_overlay_state(state: String, app: AppHandle) -> Result<(), String> {
     if !matches!(state.as_str(), "listening" | "transcribing" | "error") {
         return Err("Unknown dictation overlay state.".to_string());
@@ -51,6 +83,20 @@ pub fn set_dictation_overlay_state(state: String, app: AppHandle) -> Result<(), 
 
     app.emit("dictation-overlay-state", state)
         .map_err(|error| format!("Could not update the dictation overlay: {error}"))
+}
+
+/// Routes the overlay stop action straight to the main window, where the
+/// active capture is drained and committed through the normal transcription flow.
+#[tauri::command]
+pub fn request_dictation_stop(app: AppHandle) -> Result<(), String> {
+    app.emit_to("main", "dictation-overlay-stop", ())
+        .map_err(|error| format!("Could not stop dictation: {error}"))
+}
+
+#[tauri::command]
+pub fn request_dictation_cancel(app: AppHandle) -> Result<(), String> {
+    app.emit_to("main", "dictation-overlay-cancel", ())
+        .map_err(|error| format!("Could not discard dictation: {error}"))
 }
 
 #[tauri::command]
@@ -150,6 +196,26 @@ fn clamp_overlay_position<R: tauri::Runtime>(
     (x, y)
 }
 
+fn clamp_saved_position<R: tauri::Runtime>(app: &AppHandle<R>, x: i32, y: i32) -> (i32, i32) {
+    let monitor = app.monitor_from_point(x as f64, y as f64).ok().flatten();
+    let Some(monitor) = monitor else {
+        return (x, y);
+    };
+    let scale = monitor.scale_factor();
+    let width = (OVERLAY_WIDTH_LOGICAL * scale).round() as i32;
+    let height = (OVERLAY_HEIGHT_LOGICAL * scale).round() as i32;
+    let position = monitor.position();
+    let size = monitor.size();
+    let left = position.x;
+    let top = position.y;
+    let right = left.saturating_add(size.width as i32);
+    let bottom = top.saturating_add(size.height as i32);
+    (
+        x.clamp(left, right.saturating_sub(width).max(left)),
+        y.clamp(top, bottom.saturating_sub(height).max(top)),
+    )
+}
+
 #[cfg(target_os = "windows")]
 fn active_caret_or_cursor_position() -> (i32, i32) {
     use std::mem::{size_of, zeroed};
@@ -194,5 +260,4 @@ fn active_caret_or_cursor_position() -> (i32, i32) {
     (160, 120)
 }
 
-
-// 
+//

@@ -12,16 +12,22 @@ body.vox-overlay-active #root {
   box-sizing: border-box !important;
 }
 
-body.vox-overlay-active #root {
-  display: block !important;
-  max-width: none !important;
-}
-
-body.vox-overlay-active {
-  color-scheme: dark;
-}
+body.vox-overlay-active { color-scheme: light; }
+html[data-theme='dark'].vox-overlay-active,
+html[data-theme='dark'] body.vox-overlay-active { color-scheme: dark; }
 
 .vox-overlay-root {
+  --overlay-bg: #FFFFFF;
+  --overlay-border: #E3E2DF;
+  --overlay-border-strong: #CECDC8;
+  --overlay-text: #242422;
+  --overlay-muted: #686862;
+  --overlay-subtle: #85857F;
+  --overlay-soft: #F4F4F2;
+  --overlay-primary: #252524;
+  --overlay-primary-text: #FFFFFF;
+  --overlay-wave: #C6C6C1;
+  --overlay-wave-active: #555550;
   box-sizing: border-box;
   display: flex;
   width: 100%;
@@ -30,177 +36,80 @@ body.vox-overlay-active {
   justify-content: center;
   padding: 7px;
   overflow: hidden;
-  color: #f4f1ff;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--overlay-text);
+  font-family: "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   user-select: none;
+}
+
+html[data-theme='dark'] .vox-overlay-root,
+html[data-theme='system'] .vox-overlay-root {
+  --overlay-bg: #232323;
+  --overlay-border: #393939;
+  --overlay-border-strong: #50504D;
+  --overlay-text: #F0F0EE;
+  --overlay-muted: #B6B6B0;
+  --overlay-subtle: #90908A;
+  --overlay-soft: #2B2B2B;
+  --overlay-primary: #EEEEEB;
+  --overlay-primary-text: #202020;
+  --overlay-wave: #555550;
+  --overlay-wave-active: #D0D0CB;
+}
+
+@media (prefers-color-scheme: light) {
+  html[data-theme='system'] .vox-overlay-root {
+    --overlay-bg: #FFFFFF;
+    --overlay-border: #E3E2DF;
+    --overlay-border-strong: #CECDC8;
+    --overlay-text: #242422;
+    --overlay-muted: #686862;
+    --overlay-subtle: #85857F;
+    --overlay-soft: #F4F4F2;
+    --overlay-primary: #252524;
+    --overlay-primary-text: #FFFFFF;
+    --overlay-wave: #C6C6C1;
+    --overlay-wave-active: #555550;
+  }
 }
 
 .vox-overlay-card {
   box-sizing: border-box;
   display: flex;
   width: 100%;
-  min-width: 0;
   height: 100%;
-  align-items: center;
-  gap: 11px;
-  padding: 10px 13px;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 13px;
   overflow: hidden;
-  border: 1px solid rgba(190, 169, 255, 0.24);
-  border-radius: 17px;
-  background: rgba(17, 15, 27, 0.96);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.38), 0 0 24px rgba(126, 91, 255, 0.12);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--overlay-border);
+  border-radius: 15px;
+  background: var(--overlay-bg);
+  color: var(--overlay-text);
+  box-shadow: 0 5px 22px rgba(0, 0, 0, .09);
+  transition: border-color .16s ease, background-color .16s ease;
 }
-
-.vox-overlay-leading {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: 10px;
-}
-
-.vox-overlay-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #8b82a8;
-  box-shadow: 0 0 0 4px rgba(139, 130, 168, 0.12);
-}
-
-.vox-overlay-status-dot.is-listening {
-  background: #a78bfa;
-  box-shadow: 0 0 0 4px rgba(167, 139, 250, 0.16), 0 0 14px rgba(167, 139, 250, 0.7);
-  animation: vox-overlay-pulse 1.35s ease-in-out infinite;
-}
-
-.vox-overlay-status-dot.is-transcribing,
-.vox-overlay-status-dot.is-inserting {
-  background: #67d8c0;
-  box-shadow: 0 0 0 4px rgba(103, 216, 192, 0.14);
-}
-
-.vox-overlay-status-dot.is-inserted {
-  background: #69d39e;
-  box-shadow: 0 0 0 4px rgba(105, 211, 158, 0.14);
-}
-
-.vox-overlay-status-dot.is-copied {
-  background: #e7bc6b;
-  box-shadow: 0 0 0 4px rgba(231, 188, 107, 0.14);
-}
-
-.vox-overlay-status-dot.is-error {
-  background: #f07e87;
-  box-shadow: 0 0 0 4px rgba(240, 126, 135, 0.14);
-}
-
-.vox-overlay-content {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.vox-overlay-topline {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  line-height: 1.1;
-  white-space: nowrap;
-}
-
-.vox-overlay-topline strong {
-  color: #c7b6ff;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.13em;
-}
-
-.vox-overlay-separator {
-  color: rgba(255, 255, 255, 0.32);
-  font-size: 13px;
-}
-
-.vox-overlay-mode {
-  overflow: hidden;
-  color: #f3efff;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.105em;
-  text-overflow: ellipsis;
-}
-
-.vox-overlay-timer {
-  margin-left: auto;
-  color: rgba(238, 232, 255, 0.7);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.vox-overlay-message {
-  margin-top: 5px;
-  overflow: hidden;
-  color: rgba(224, 218, 241, 0.73);
-  font-size: 11px;
-  line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.vox-overlay-transcript {
-  margin-top: 4px;
-  overflow: hidden;
-  color: rgba(250, 248, 255, 0.92);
-  font-size: 10px;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.vox-overlay-waveform {
-  display: flex;
-  flex: 0 0 auto;
-  height: 34px;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
-  width: 71px;
-  overflow: hidden;
-}
-
-.vox-overlay-waveform span {
-  display: block;
-  width: 2px;
-  min-height: 4px;
-  border-radius: 3px;
-  background: linear-gradient(180deg, #d8ccff 0%, #9070ed 100%);
-  opacity: 0.9;
-  transition: height 65ms linear;
-}
-
-.vox-overlay-card.is-transcribing .vox-overlay-waveform span,
-.vox-overlay-card.is-inserting .vox-overlay-waveform span {
-  background: linear-gradient(180deg, #9be7d7 0%, #4eae9c 100%);
-}
-
-.vox-overlay-card.is-error .vox-overlay-waveform span {
-  background: #d77d8a;
-}
-
-@keyframes vox-overlay-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
-}
+.vox-overlay-card.is-listening { border-color: var(--overlay-border-strong); }
+.vox-overlay-header, .vox-overlay-brand { display: flex; align-items: center; }
+.vox-overlay-header { justify-content: space-between; min-height: 27px; }
+.vox-overlay-brand { min-width: 0; gap: 8px; }
+.vox-overlay-brand img { width: 26px; height: 26px; flex: 0 0 auto; border-radius: 7px; object-fit: cover; }
+.vox-overlay-brand > span { overflow: hidden; color: var(--overlay-text); font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.vox-overlay-brand time { margin-left: 2px; color: var(--overlay-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.vox-overlay-drag { width: 26px; height: 26px; display: grid; flex: 0 0 auto; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--overlay-subtle); cursor: grab; }
+.vox-overlay-drag:hover { background: var(--overlay-soft); color: var(--overlay-text); }
+.vox-overlay-drag:active { cursor: grabbing; }
+.vox-overlay-message { overflow: hidden; color: var(--overlay-muted); font-size: 11px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.vox-overlay-waveform { height: 25px; display: flex; align-items: center; justify-content: center; gap: 3px; overflow: hidden; }
+.vox-overlay-waveform span { width: 3px; min-height: 3px; flex: 0 1 4px; border-radius: 4px; background: var(--overlay-wave); transition: height 65ms linear, background-color .12s ease; }
+.vox-overlay-waveform.is-speaking span { background: var(--overlay-wave-active); }
+.vox-overlay-transcript { overflow: hidden; color: var(--overlay-text); font-size: 10px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.vox-overlay-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
+.vox-overlay-cancel { min-height: 27px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--overlay-muted); font-size: 10px; font-weight: 600; cursor: pointer; }
+.vox-overlay-cancel:hover { border-color: var(--overlay-border); background: var(--overlay-soft); color: var(--overlay-text); }
+.vox-overlay-stop { min-height: 29px; display: inline-flex; align-items: center; gap: 7px; padding: 0 11px; border: 1px solid var(--overlay-primary); border-radius: 6px; background: var(--overlay-primary); color: var(--overlay-primary-text); font-size: 10px; font-weight: 650; cursor: pointer; }
+.vox-overlay-stop:hover { opacity: .88; }
 
 @media (prefers-reduced-motion: reduce) {
-  .vox-overlay-status-dot.is-listening {
-    animation: none;
-  }
-
-  .vox-overlay-waveform span {
-    transition: none;
-  }
+  .vox-overlay-card, .vox-overlay-waveform span { transition: none; }
 }

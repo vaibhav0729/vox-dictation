@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { Grip, Square, X } from 'lucide-react'
+import voxLogo from './assets/vox-logo.png'
 import './DictationOverlay.css'
 
 type OverlayMode =
   | 'connecting'
   | 'listening'
   | 'transcribing'
+  | 'formatting'
   | 'inserting'
   | 'inserted'
   | 'copied'
+  | 'cancelled'
   | 'error'
 
 type AudioLevelEvent = {
@@ -31,29 +36,35 @@ type TextInsertionResult = {
 }
 
 const MODE_LABELS: Record<OverlayMode, string> = {
-  connecting: 'CONNECTING',
-  listening: 'LISTENING',
-  transcribing: 'TRANSCRIBING',
-  inserting: 'INSERTING',
-  inserted: 'INSERTED',
-  copied: 'READY IN VOX',
-  error: 'NEEDS ATTENTION',
+  connecting: 'Connecting',
+  listening: 'Listening',
+  transcribing: 'Transcribing',
+  formatting: 'Polishing text',
+  inserting: 'Adding text',
+  inserted: 'Added',
+  copied: 'Copied',
+  cancelled: 'Discarded',
+  error: 'Needs attention',
 }
 
 function shortMessage(mode: OverlayMode): string {
   switch (mode) {
     case 'connecting':
-      return 'Preparing microphone and transcription…'
+      return 'Getting ready to dictate'
     case 'listening':
-      return 'Speak naturally · Press Ctrl + Shift + Space to stop'
+      return 'Speak naturally. Vox is listening.'
     case 'transcribing':
-      return 'Finishing your transcript…'
+      return 'Finishing your transcript'
+    case 'formatting':
+      return 'Adding punctuation and formatting clear lists'
     case 'inserting':
-      return 'Sending text to your active application…'
+      return 'Adding text to your active app'
     case 'inserted':
-      return 'Text sent to the original application'
+      return 'Text added to your app'
     case 'copied':
-      return 'Transcript is ready in Vox for manual insertion'
+      return 'Transcript copied to the clipboard'
+    case 'cancelled':
+      return 'Dictation discarded'
     case 'error':
       return 'Check the Vox window for details'
   }
@@ -66,13 +77,33 @@ export default function DictationOverlay() {
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const startedAtRef = useRef<number | null>(null)
+  const positionSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const appWindow = getCurrentWindow()
 
   useEffect(() => {
     document.documentElement.classList.add('vox-overlay-active')
     document.body.classList.add('vox-overlay-active')
+    let theme = 'system'
+    try { theme = localStorage.getItem('vox.theme') ?? 'system' } catch { /* use system theme */ }
+    document.documentElement.dataset.theme = theme
 
     let disposed = false
     let unlisteners: Array<() => void> = []
+    const syncTheme = () => {
+      try { document.documentElement.dataset.theme = localStorage.getItem('vox.theme') ?? 'system' } catch { /* keep current theme */ }
+    }
+    window.addEventListener('storage', syncTheme)
+    let unlistenMoved: (() => void) | undefined
+    let movedListenerCancelled = false
+    void appWindow.onMoved(({ payload }) => {
+      if (positionSaveTimerRef.current !== null) clearTimeout(positionSaveTimerRef.current)
+      positionSaveTimerRef.current = setTimeout(() => {
+        void invoke('save_dictation_overlay_position', { x: payload.x, y: payload.y }).catch(() => undefined)
+      }, 350)
+    }).then((stop) => {
+      if (movedListenerCancelled) stop()
+      else unlistenMoved = stop
+    }).catch(() => undefined)
 
     const clearHideTimer = () => {
       if (hideTimerRef.current !== null) {
@@ -92,6 +123,7 @@ export default function DictationOverlay() {
       setMode(next)
       if (next === 'inserted') hideAfter(1600)
       else if (next === 'copied') hideAfter(2600)
+      else if (next === 'cancelled') hideAfter(600)
       else if (next === 'error') hideAfter(3200)
       else clearHideTimer()
     }
@@ -101,6 +133,7 @@ export default function DictationOverlay() {
         const stops = await Promise.all([
           listen<string>('dictation-overlay-state', (event) => {
             if (disposed) return
+            try { document.documentElement.dataset.theme = localStorage.getItem('vox.theme') ?? 'system' } catch { /* keep current theme */ }
             if (event.payload === 'connecting') {
               startedAtRef.current = null
               setElapsedSeconds(0)
@@ -147,10 +180,15 @@ export default function DictationOverlay() {
               case 'inserting':
                 transition('inserting')
                 break
+              case 'formatting':
+                transition('formatting')
+                break
               case 'error':
               case 'disconnected':
-              case 'cancelled':
                 transition('error')
+                break
+              case 'cancelled':
+                transition('cancelled')
                 break
             }
           }),
@@ -185,6 +223,10 @@ export default function DictationOverlay() {
     return () => {
       disposed = true
       clearHideTimer()
+      movedListenerCancelled = true
+      if (positionSaveTimerRef.current !== null) clearTimeout(positionSaveTimerRef.current)
+      unlistenMoved?.()
+      window.removeEventListener('storage', syncTheme)
       unlisteners.forEach((stop) => stop())
       document.documentElement.classList.remove('vox-overlay-active')
       document.body.classList.remove('vox-overlay-active')
@@ -192,7 +234,7 @@ export default function DictationOverlay() {
   }, [])
 
   useEffect(() => {
-    if (mode !== 'listening' && mode !== 'transcribing' && mode !== 'inserting') return
+    if (mode !== 'listening' && mode !== 'transcribing' && mode !== 'formatting' && mode !== 'inserting') return
 
     const timer = setInterval(() => {
       if (startedAtRef.current !== null) {
@@ -203,11 +245,10 @@ export default function DictationOverlay() {
     return () => clearInterval(timer)
   }, [mode])
 
-  const bars = Array.from({ length: 24 }, (_, index) => {
-    const modulation = 0.22 + Math.abs(Math.sin(index * 1.37)) * 0.78
-    const activeHeight = 5 + level * 24 * modulation
-    const idleHeight = 5 + Math.abs(Math.sin(index * 0.62)) * 5
-    return Math.round(mode === 'listening' ? activeHeight : idleHeight)
+  const audioStrength = mode === 'listening' ? Math.min(1, level * 12) : 0
+  const bars = Array.from({ length: 28 }, (_, index) => {
+    const modulation = 0.3 + Math.abs(Math.sin(index * 1.37)) * 0.7
+    return Math.round(3 + audioStrength * 31 * modulation)
   })
 
   const elapsed = `${Math.floor(elapsedSeconds / 60)
@@ -217,32 +258,41 @@ export default function DictationOverlay() {
   return (
     <div className="vox-overlay-root" role="status" aria-live="polite">
       <div className={`vox-overlay-card is-${mode}`}>
-        <div className="vox-overlay-leading">
-          <span className={`vox-overlay-status-dot is-${mode}`} />
-        </div>
-
-        <div className="vox-overlay-content">
-          <div className="vox-overlay-topline">
-            <strong>VOX</strong>
-            <span className="vox-overlay-separator">·</span>
-            <span className="vox-overlay-mode">{MODE_LABELS[mode]}</span>
-            {(mode === 'listening' || mode === 'transcribing' || mode === 'inserting') && (
-              <span className="vox-overlay-timer">{elapsed}</span>
-            )}
+        <div className="vox-overlay-header">
+          <div className="vox-overlay-brand">
+            <img src={voxLogo} alt="Vox" />
+            <span>{MODE_LABELS[mode]}</span>
+            {(mode === 'listening' || mode === 'transcribing' || mode === 'formatting' || mode === 'inserting') && <time>{elapsed}</time>}
           </div>
-          <div className="vox-overlay-message">{shortMessage(mode)}</div>
-          {transcript && (
-            <div className="vox-overlay-transcript">
-              {transcript}
-            </div>
-          )}
+          <button className="vox-overlay-drag" type="button" data-tauri-drag-region="true" aria-label="Move dictation overlay" title="Drag to move">
+            <Grip size={17} />
+          </button>
         </div>
-
-        <div className="vox-overlay-waveform" aria-hidden="true">
-          {bars.map((height, index) => (
-            <span key={index} style={{ height: `${height}px` }} />
-          ))}
+        <div className="vox-overlay-message">{shortMessage(mode)}</div>
+        <div className={`vox-overlay-waveform ${audioStrength > 0.12 ? 'is-speaking' : ''}`} aria-label={audioStrength > 0.12 ? 'Voice detected' : 'Waiting for speech'} role="img">
+          {bars.map((height, index) => <span key={index} style={{ height: `${height}px` }} />)}
         </div>
+        {transcript && <div className="vox-overlay-transcript">{transcript}</div>}
+        {mode === 'listening' && (
+          <div className="vox-overlay-actions">
+          <button className="vox-overlay-cancel" type="button" onClick={() => {
+            setMode('cancelled')
+            void invoke('request_dictation_cancel').catch(() => {
+              setMode('listening')
+              setTranscript('Could not discard dictation. Press Ctrl + Shift + Space to finish it.')
+            })
+          }} aria-label="Discard dictation" title="Discard without transcribing">
+            <X size={14} /> Discard
+          </button>
+          <button className="vox-overlay-stop" type="button" onClick={() => {
+            void invoke('request_dictation_stop').then(() => setMode('transcribing')).catch(() => {
+              setTranscript('Could not stop dictation. Press Ctrl + Shift + Space to finish.')
+            })
+          }}>
+            <Square size={13} fill="currentColor" /> Stop dictation
+          </button>
+          </div>
+        )}
       </div>
     </div>
   )
