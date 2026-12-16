@@ -8,7 +8,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -106,6 +106,8 @@ impl TranscriptionState {
 #[tauri::command]
 pub async fn start_transcription(
     source: String,
+    context_session_id: String,
+    default_context_mode: String,
     polish_transcript: bool,
     faithful_mode: bool,
     personal_vocabulary: Vec<String>,
@@ -215,6 +217,12 @@ pub async fn start_transcription(
     ready_result?;
 
     let (sender, receiver) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
+    let context_mode = app
+        .state::<crate::context::ContextState>()
+        .take_pending(&context_session_id)
+        .ok()
+        .flatten();
+    let default_context_mode = crate::context::parse_mode(&default_context_mode);
     let personal_vocabulary = if polish_transcript {
         sanitize_personal_vocabulary(personal_vocabulary)
     } else {
@@ -252,6 +260,9 @@ pub async fn start_transcription(
             polish_transcript,
             faithful_mode,
             personal_vocabulary,
+            context_mode,
+            default_context_mode,
+            context_session_id,
         )
         .await;
     });
@@ -340,6 +351,9 @@ async fn run_realtime_session(
     polish_transcript: bool,
     faithful_mode: bool,
     personal_vocabulary: Vec<String>,
+    mut context_mode: Option<oneshot::Receiver<crate::context::ContextMode>>,
+    default_context_mode: crate::context::ContextMode,
+    context_session_id: String,
 ) {
     let (mut write, mut read) = socket.split();
     let mut committed = false;
@@ -423,6 +437,25 @@ async fn run_realtime_session(
 
                                 let transcript = if polish_transcript {
                                     let _ = app.emit("transcription-status", "formatting");
+                                    let selected_mode = match app
+                                        .state::<crate::context::ContextState>()
+                                        .current_override(&context_session_id)
+                                    {
+                                        Some(mode) => mode,
+                                        None => {
+                                            let detected = match context_mode.take() {
+                                                Some(receiver) => timeout(Duration::from_secs(4), receiver)
+                                                    .await
+                                                    .ok()
+                                                    .and_then(Result::ok)
+                                                    .unwrap_or(default_context_mode),
+                                                None => default_context_mode,
+                                            };
+                                            app.state::<crate::context::ContextState>()
+                                                .current_override(&context_session_id)
+                                                .unwrap_or(detected)
+                                        }
+                                    };
                                     let api_key = crate::credentials::load_openai_api_key();
                                     match api_key {
                                         Ok(api_key) => {
@@ -431,6 +464,7 @@ async fn run_realtime_session(
                                                 &raw_transcript,
                                                 &personal_vocabulary,
                                                 faithful_mode,
+                                                selected_mode,
                                             )
                                             .await
                                         }

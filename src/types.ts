@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 export type AppView = 'dictation' | 'vocabulary' | 'usage' | 'settings'
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type CaptureSource = 'manual' | 'shortcut'
+export type ContextMode = 'general' | 'email' | 'developer' | 'prompt' | 'notes'
 
 export type AudioCaptureSummary = {
   inputSampleRate: number

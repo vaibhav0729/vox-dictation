@@ -1,5 +1,6 @@
 mod audio;
 pub mod audio_processing;
+mod context;
 mod credentials;
 mod dictation_overlay;
 mod text_insertion;
@@ -56,6 +57,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AudioState::default())
         .manage(TranscriptionState::default())
+        .manage(context::ContextState::default())
         .manage(TextInsertionState::default())
         .manage(usage::UsageState::default())
         .plugin(
@@ -69,11 +71,13 @@ pub fn run() {
                                 // that stops an active transcription.
                                 if !app.state::<TranscriptionState>().is_active() {
                                     if let Err(error) =
-                                        app.state::<TextInsertionState>().capture_foreground_target(
-                                            app.state::<usage::UsageState>()
-                                                .app_attribution_enabled(app)
-                                                .unwrap_or(false),
-                                        )
+                                        // The app identity is held in memory for
+                                        // context selection. Usage history only
+                                        // records it when the user enables app
+                                        // breakdown in Usage settings.
+                                        app
+                                            .state::<TextInsertionState>()
+                                            .capture_foreground_target(true)
                                     {
                                         eprintln!(
                                             "Could not capture text insertion target: {error}"
@@ -102,6 +106,8 @@ pub fn run() {
             credentials::save_openai_api_key,
             credentials::has_openai_api_key,
             credentials::delete_openai_api_key,
+            context::prepare_dictation_context,
+            context::set_dictation_context_mode,
             transcription::start_transcription,
             transcription::commit_transcription,
             transcription::cancel_transcription,
@@ -139,7 +145,7 @@ pub fn run() {
                 tauri::WebviewUrl::App("index.html".into()),
             )
             .title("Vox Dictation")
-            .inner_size(380.0, 168.0)
+            .inner_size(380.0, 215.0)
             .resizable(false)
             .decorations(false)
             .transparent(true)

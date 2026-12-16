@@ -99,6 +99,7 @@ dependencies = [
  "futures-util",
  "keyring",
  "log",
+ "png",
  "reqwest",
  "rtrb",
  "rubato",
@@ -111,6 +112,8 @@ dependencies = [
  "tauri-plugin-log",
  "tokio",
  "tokio-tungstenite",
+ "url",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

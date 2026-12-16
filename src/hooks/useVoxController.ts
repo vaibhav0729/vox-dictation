@@ -7,6 +7,7 @@ import type {
   AudioCaptureSummary,
   AudioReactiveStyle,
   CaptureSource,
+  ContextMode,
   ThemeMode,
   TextInsertionResult,
   TranscriptionStatus,
@@ -127,6 +128,18 @@ export default function useVoxController() {
       return false
     }
   })
+  const [automaticContextEnabled, setAutomaticContextEnabled] = useState(() => {
+    try { return localStorage.getItem('vox.automaticContextEnabled') !== 'false' } catch { return true }
+  })
+  const [browserScreenContextEnabled, setBrowserScreenContextEnabled] = useState(() => {
+    try { return localStorage.getItem('vox.browserScreenContextEnabled') !== 'false' } catch { return true }
+  })
+  const [defaultContextMode, setDefaultContextMode] = useState<ContextMode>(() => {
+    try {
+      const saved = localStorage.getItem('vox.defaultContextMode')
+      return saved === 'email' || saved === 'developer' || saved === 'prompt' || saved === 'notes' ? saved : 'general'
+    } catch { return 'general' }
+  })
   const [personalVocabulary, setPersonalVocabulary] = useState<string[]>(() => {
     try {
       const stored = JSON.parse(localStorage.getItem('vox.personalVocabulary') ?? '[]')
@@ -161,6 +174,18 @@ export default function useVoxController() {
       // Keep the selected mode for the current session if storage is unavailable.
     }
   }, [faithfulModeEnabled])
+
+  useEffect(() => {
+    try { localStorage.setItem('vox.automaticContextEnabled', String(automaticContextEnabled)) } catch { /* Keep in-memory preference. */ }
+  }, [automaticContextEnabled])
+
+  useEffect(() => {
+    try { localStorage.setItem('vox.browserScreenContextEnabled', String(browserScreenContextEnabled)) } catch { /* Keep in-memory preference. */ }
+  }, [browserScreenContextEnabled])
+
+  useEffect(() => {
+    try { localStorage.setItem('vox.defaultContextMode', defaultContextMode) } catch { /* Keep in-memory preference. */ }
+  }, [defaultContextMode])
 
   useEffect(() => {
     try {
@@ -260,9 +285,21 @@ export default function useVoxController() {
         setWavExportError(null)
 
         let transcriptionStarted = false
+        const contextSessionId = crypto.randomUUID()
 
         try {
           setCaptureSummary(null)
+
+          // Capture context before Vox displays its floating overlay. The
+          // native command keeps any screenshot in memory and classifies in
+          // the background, without delaying microphone startup.
+          await invoke('prepare_dictation_context', {
+            sessionId: contextSessionId,
+            source,
+            automaticEnabled: automaticContextEnabled && transcriptCleanupEnabled,
+            browserScreenshotsEnabled: browserScreenContextEnabled,
+            defaultMode: defaultContextMode,
+          }).catch(() => undefined)
 
           // Show a non-activating indicator near the target caret/cursor while
           // the Realtime session is being prepared.
@@ -277,6 +314,8 @@ export default function useVoxController() {
           // Establish and configure the authenticated Realtime session first.
           await invoke('start_transcription', {
             source,
+            contextSessionId,
+            defaultContextMode,
             polishTranscript: transcriptCleanupEnabled,
             personalVocabulary: transcriptCleanupEnabled && !faithfulModeEnabled ? personalVocabulary : [],
             faithfulMode: transcriptCleanupEnabled && faithfulModeEnabled,
@@ -336,7 +375,7 @@ export default function useVoxController() {
         }
       })
     },
-    [apiKeyConfigured, dictationSoundsEnabled, enqueueCaptureCommand, faithfulModeEnabled, personalVocabulary, transcriptCleanupEnabled, usageData.appAttributionEnabled],
+    [apiKeyConfigured, automaticContextEnabled, browserScreenContextEnabled, defaultContextMode, dictationSoundsEnabled, enqueueCaptureCommand, faithfulModeEnabled, personalVocabulary, transcriptCleanupEnabled, usageData.appAttributionEnabled],
   )
 
   const stopCapture = useCallback(
@@ -800,6 +839,12 @@ export default function useVoxController() {
     setTranscriptCleanupEnabled,
     faithfulModeEnabled,
     setFaithfulModeEnabled,
+    automaticContextEnabled,
+    setAutomaticContextEnabled,
+    browserScreenContextEnabled,
+    setBrowserScreenContextEnabled,
+    defaultContextMode,
+    setDefaultContextMode,
     personalVocabulary,
     setPersonalVocabulary,
     usageData,

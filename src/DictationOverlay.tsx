@@ -35,6 +35,13 @@ type TextInsertionResult = {
   message: string
 }
 
+type ContextMode = 'general' | 'email' | 'developer' | 'prompt' | 'notes'
+type ContextModeEvent = { sessionId: string; mode: ContextMode; confidence: number }
+
+const CONTEXT_MODE_LABELS: Record<ContextMode, string> = {
+  general: 'General', email: 'Email', developer: 'Developer', prompt: 'Prompt', notes: 'Notes',
+}
+
 const MODE_LABELS: Record<OverlayMode, string> = {
   connecting: 'Connecting',
   listening: 'Listening',
@@ -75,9 +82,17 @@ export default function DictationOverlay() {
   const [level, setLevel] = useState(0)
   const [transcript, setTranscript] = useState('')
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  const [contextMode, setContextMode] = useState<ContextMode>(() => {
+    try {
+      const saved = localStorage.getItem('vox.defaultContextMode')
+      return saved === 'email' || saved === 'developer' || saved === 'prompt' || saved === 'notes' ? saved : 'general'
+    } catch { return 'general' }
+  })
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const startedAtRef = useRef<number | null>(null)
   const positionSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const manualModeOverrideRef = useRef(false)
+  const contextSessionIdRef = useRef<string | null>(null)
   const appWindow = getCurrentWindow()
 
   useEffect(() => {
@@ -135,9 +150,14 @@ export default function DictationOverlay() {
             if (disposed) return
             try { document.documentElement.dataset.theme = localStorage.getItem('vox.theme') ?? 'system' } catch { /* keep current theme */ }
             if (event.payload === 'connecting') {
+              manualModeOverrideRef.current = false
               startedAtRef.current = null
               setElapsedSeconds(0)
               setTranscript('')
+              try {
+                const saved = localStorage.getItem('vox.defaultContextMode')
+                setContextMode(saved === 'email' || saved === 'developer' || saved === 'prompt' || saved === 'notes' ? saved : 'general')
+              } catch { setContextMode('general') }
               setLevel(0)
               transition('connecting')
             } else if (event.payload === 'listening') {
@@ -149,6 +169,14 @@ export default function DictationOverlay() {
             } else if (event.payload === 'error') {
               transition('error')
             }
+          }),
+          listen<ContextModeEvent>('context-mode-detected', (event) => {
+            if (disposed || manualModeOverrideRef.current || event.payload.sessionId !== contextSessionIdRef.current) return
+            setContextMode(event.payload.mode)
+          }),
+          listen<string>('dictation-context-session', (event) => {
+            if (disposed) return
+            contextSessionIdRef.current = event.payload
           }),
           listen<AudioLevelEvent>('audio-level', (event) => {
             if (disposed) return
@@ -269,6 +297,20 @@ export default function DictationOverlay() {
           </button>
         </div>
         <div className="vox-overlay-message">{shortMessage(mode)}</div>
+        {mode === 'listening' && (
+          <label className="vox-overlay-mode">
+            <span>Format</span>
+            <select value={contextMode} onChange={(event) => {
+              const selected = event.target.value as ContextMode
+              manualModeOverrideRef.current = true
+              setContextMode(selected)
+              const sessionId = contextSessionIdRef.current
+              if (sessionId) void invoke('set_dictation_context_mode', { sessionId, mode: selected }).catch(() => undefined)
+            }} aria-label="Choose formatting mode for this dictation">
+              {Object.entries(CONTEXT_MODE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+        )}
         <div className={`vox-overlay-waveform ${audioStrength > 0.12 ? 'is-speaking' : ''}`} aria-label={audioStrength > 0.12 ? 'Voice detected' : 'Waiting for speech'} role="img">
           {bars.map((height, index) => <span key={index} style={{ height: `${height}px` }} />)}
         </div>

@@ -32,6 +32,12 @@ function MainApp() {
     setTranscriptCleanupEnabled,
     faithfulModeEnabled,
     setFaithfulModeEnabled,
+    automaticContextEnabled,
+    setAutomaticContextEnabled,
+    browserScreenContextEnabled,
+    setBrowserScreenContextEnabled,
+    defaultContextMode,
+    setDefaultContextMode,
     personalVocabulary,
     setPersonalVocabulary,
     usageData,
@@ -100,6 +106,12 @@ function MainApp() {
           setTranscriptCleanupEnabled={setTranscriptCleanupEnabled}
           faithfulModeEnabled={faithfulModeEnabled}
           setFaithfulModeEnabled={setFaithfulModeEnabled}
+          automaticContextEnabled={automaticContextEnabled}
+          setAutomaticContextEnabled={setAutomaticContextEnabled}
+          browserScreenContextEnabled={browserScreenContextEnabled}
+          setBrowserScreenContextEnabled={setBrowserScreenContextEnabled}
+          defaultContextMode={defaultContextMode}
+          setDefaultContextMode={setDefaultContextMode}
         />
       ) : currentView === 'usage' ? (
         <UsagePage

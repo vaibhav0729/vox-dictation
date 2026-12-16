@@ -1,8 +1,8 @@
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 
 const OVERLAY_LABEL: &str = "dictation-overlay";
-const OVERLAY_WIDTH_LOGICAL: f64 = 330.0;
-const OVERLAY_HEIGHT_LOGICAL: f64 = 190.0;
+const OVERLAY_WIDTH_LOGICAL: f64 = 380.0;
+const OVERLAY_HEIGHT_LOGICAL: f64 = 215.0;
 const OVERLAY_GAP: i32 = 14;
 
 // PlaySoundW interprets the input pointer as an in-memory RIFF/WAVE image.

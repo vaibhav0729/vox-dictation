@@ -49,10 +49,6 @@ pub struct UsageState {
 }
 
 impl UsageState {
-    pub(crate) fn app_attribution_enabled(&self, app: &AppHandle) -> Result<bool, String> {
-        Ok(self.load(app)?.app_attribution_enabled)
-    }
-
     fn load(&self, app: &AppHandle) -> Result<UsageData, String> {
         let mut data = self
             .data

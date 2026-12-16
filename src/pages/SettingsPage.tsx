@@ -1,6 +1,6 @@
 import type { FormEvent, Dispatch, SetStateAction } from 'react'
-import { AlignLeft, Eye, EyeOff, Monitor, Moon, ShieldCheck, Sun, Volume2, WandSparkles } from 'lucide-react'
-import type { ThemeMode } from '../types'
+import { AlignLeft, Eye, EyeOff, Monitor, Moon, ScanEye, ShieldCheck, Sun, Volume2, WandSparkles } from 'lucide-react'
+import type { ContextMode, ThemeMode } from '../types'
 
 type SettingsPageProps = {
   themeMode: ThemeMode
@@ -22,6 +22,12 @@ type SettingsPageProps = {
   setTranscriptCleanupEnabled: (value: boolean) => void
   faithfulModeEnabled: boolean
   setFaithfulModeEnabled: (value: boolean) => void
+  automaticContextEnabled: boolean
+  setAutomaticContextEnabled: (value: boolean) => void
+  browserScreenContextEnabled: boolean
+  setBrowserScreenContextEnabled: (value: boolean) => void
+  defaultContextMode: ContextMode
+  setDefaultContextMode: (value: ContextMode) => void
 }
 
 function ThemeIcon({ theme }: { theme: ThemeMode }) {
@@ -49,6 +55,12 @@ export default function SettingsPage({
   setTranscriptCleanupEnabled,
   faithfulModeEnabled,
   setFaithfulModeEnabled,
+  automaticContextEnabled,
+  setAutomaticContextEnabled,
+  browserScreenContextEnabled,
+  setBrowserScreenContextEnabled,
+  defaultContextMode,
+  setDefaultContextMode,
 }: SettingsPageProps) {
   return (
     <div className="settings-page">
@@ -160,6 +172,61 @@ export default function SettingsPage({
             <p>
               The key is stored using Windows Credential Manager and is accessed by native code. Vox does not include a shared API key. Dictation audio is sent to OpenAI and usage is billed by OpenAI. When transcript cleanup is enabled, the resulting text is also sent to OpenAI for punctuation and formatting. Create a key at <code>platform.openai.com/api-keys</code>.
             </p>
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-section" id="context-modes">
+        <div className="settings-section-heading">
+          <div className="settings-section-icon"><ScanEye size={17} /></div>
+          <div>
+            <h2>Context &amp; modes</h2>
+            <p>Choose formatting for the app or page you are dictating into.</p>
+          </div>
+        </div>
+        <div className="settings-preference-list">
+          <div className={`preference-row ${!transcriptCleanupEnabled ? 'preference-row-disabled' : ''}`}>
+            <div className="preference-icon"><WandSparkles size={16} /></div>
+            <div className="preference-copy">
+              <strong>Automatically choose a mode</strong>
+              <span>Requires Transcript cleanup. Vox sends the active app name and executable to OpenAI, or browser screen context when enabled, to choose a formatting style. Dictation starts while context is being checked.</span>
+            </div>
+            <label className="switch" aria-label="Automatically choose a dictation mode">
+              <input type="checkbox" checked={automaticContextEnabled} disabled={!transcriptCleanupEnabled} onChange={(event) => setAutomaticContextEnabled(event.target.checked)} />
+              <span className="switch-track" />
+            </label>
+          </div>
+          <div className={`preference-row ${!automaticContextEnabled || !transcriptCleanupEnabled ? 'preference-row-disabled' : ''}`}>
+            <div className="preference-icon"><ScanEye size={16} /></div>
+            <div className="preference-copy">
+              <strong>Browser screen context</strong>
+              <span>For browser windows only, Vox sends one screenshot of the active window—which may show page content and URL text—and, when available, the site hostname to OpenAI to choose a mode. Vox does not save the screenshot or keep it in usage history. Native apps use app name and executable details without a screenshot.</span>
+            </div>
+            <label className={`switch ${!automaticContextEnabled || !transcriptCleanupEnabled ? 'switch-disabled' : ''}`} aria-label="Use screenshots for browser context">
+              <input type="checkbox" checked={browserScreenContextEnabled} disabled={!automaticContextEnabled || !transcriptCleanupEnabled} onChange={(event) => setBrowserScreenContextEnabled(event.target.checked)} />
+              <span className="switch-track" />
+            </label>
+          </div>
+          <div className={`preference-row context-default-row ${!transcriptCleanupEnabled ? 'preference-row-disabled' : ''}`}>
+            <div className="preference-icon"><AlignLeft size={16} /></div>
+            <div className="preference-copy">
+              <strong>Default mode</strong>
+              <span>Used when automatic selection is off or Vox cannot confidently identify the app or page.</span>
+            </div>
+            <select aria-label="Default context mode" value={defaultContextMode} disabled={!transcriptCleanupEnabled} onChange={(event) => setDefaultContextMode(event.target.value as ContextMode)}>
+              <option value="general">General</option>
+              <option value="email">Email</option>
+              <option value="developer">Developer</option>
+              <option value="prompt">Prompt</option>
+              <option value="notes">Notes</option>
+            </select>
+          </div>
+          <div className="context-mode-list" aria-label="Available formatting modes">
+            <div><strong>General</strong><span>Natural punctuation and readable sentences.</span></div>
+            <div><strong>Email</strong><span>Professional formatting; Vox won’t invent greetings or sign-offs.</span></div>
+            <div><strong>Developer</strong><span>Preserves technical terms, identifiers, and commands.</span></div>
+            <div><strong>Prompt</strong><span>Preserves instructions, details, and constraints.</span></div>
+            <div><strong>Notes</strong><span>Organizes spoken points into bullets without adding facts.</span></div>
           </div>
         </div>
       </section>

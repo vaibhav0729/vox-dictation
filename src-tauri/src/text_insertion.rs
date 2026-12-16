@@ -16,6 +16,12 @@ pub struct TextInsertionState {
     captured_app_executable: Mutex<Option<std::path::PathBuf>>,
 }
 
+pub(crate) struct ContextTarget {
+    pub window: isize,
+    pub app_name: String,
+    pub process_name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextInsertionResult {
@@ -123,6 +129,38 @@ impl TextInsertionState {
         {
             let _ = path;
             Ok(None)
+        }
+    }
+
+    pub(crate) fn context_target(&self) -> Result<Option<ContextTarget>, String> {
+        let window = *self
+            .target_window
+            .lock()
+            .map_err(|_| "Text insertion state lock is unavailable".to_string())?;
+        let path = self
+            .captured_app_executable
+            .lock()
+            .map_err(|_| "Text insertion state lock is unavailable".to_string())?
+            .clone();
+        let app_name = self
+            .captured_app_name
+            .lock()
+            .map_err(|_| "Text insertion state lock is unavailable".to_string())?
+            .clone();
+
+        match (window, path, app_name) {
+            (Some(window), Some(path), Some(app_name)) => {
+                let process_name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                Ok(Some(ContextTarget {
+                    window,
+                    app_name,
+                    process_name,
+                }))
+            }
+            _ => Ok(None),
         }
     }
 
