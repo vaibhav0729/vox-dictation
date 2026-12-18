@@ -1,6 +1,6 @@
 import type { FormEvent, Dispatch, SetStateAction } from 'react'
-import { AlignLeft, Eye, EyeOff, Monitor, Moon, ScanEye, ShieldCheck, Sun, Volume2, WandSparkles } from 'lucide-react'
-import type { ContextMode, ThemeMode } from '../types'
+import { AlignLeft, Bell, Eye, EyeOff, Gauge, Monitor, Moon, Power, ScanEye, ShieldCheck, Sun, Volume2, WandSparkles } from 'lucide-react'
+import type { ContextMode, FormattingEffort, ThemeMode } from '../types'
 
 type SettingsPageProps = {
   themeMode: ThemeMode
@@ -18,8 +18,15 @@ type SettingsPageProps = {
   removeApiKey: () => void
   dictationSoundsEnabled: boolean
   setDictationSoundsEnabled: (value: boolean) => void
+  backgroundNotificationsEnabled: boolean
+  setBackgroundNotificationsEnabled: (value: boolean) => void
+  autostartEnabled: boolean
+  isUpdatingAutostart: boolean
+  onToggleAutostart: (value: boolean) => void
   transcriptCleanupEnabled: boolean
   setTranscriptCleanupEnabled: (value: boolean) => void
+  formattingEffort: FormattingEffort
+  setFormattingEffort: (value: FormattingEffort) => void
   faithfulModeEnabled: boolean
   setFaithfulModeEnabled: (value: boolean) => void
   automaticContextEnabled: boolean
@@ -28,6 +35,7 @@ type SettingsPageProps = {
   setBrowserScreenContextEnabled: (value: boolean) => void
   defaultContextMode: ContextMode
   setDefaultContextMode: (value: ContextMode) => void
+  isOnline: boolean
 }
 
 function ThemeIcon({ theme }: { theme: ThemeMode }) {
@@ -51,8 +59,15 @@ export default function SettingsPage({
   removeApiKey,
   dictationSoundsEnabled,
   setDictationSoundsEnabled,
+  backgroundNotificationsEnabled,
+  setBackgroundNotificationsEnabled,
+  autostartEnabled,
+  isUpdatingAutostart,
+  onToggleAutostart,
   transcriptCleanupEnabled,
   setTranscriptCleanupEnabled,
+  formattingEffort,
+  setFormattingEffort,
   faithfulModeEnabled,
   setFaithfulModeEnabled,
   automaticContextEnabled,
@@ -61,6 +76,7 @@ export default function SettingsPage({
   setBrowserScreenContextEnabled,
   defaultContextMode,
   setDefaultContextMode,
+  isOnline,
 }: SettingsPageProps) {
   return (
     <div className="settings-page">
@@ -147,9 +163,9 @@ export default function SettingsPage({
               <button
                 className="primary-button"
                 type="submit"
-                disabled={isSavingApiKey || isRemovingApiKey || !apiKeyInput.trim()}
+                disabled={!isOnline || isSavingApiKey || isRemovingApiKey || !apiKeyInput.trim()}
               >
-                {isSavingApiKey ? 'Saving…' : apiKeyConfigured ? 'Replace key' : 'Save key'}
+                {isSavingApiKey ? 'Verifying…' : apiKeyConfigured ? 'Replace key' : 'Save key'}
               </button>
               {apiKeyConfigured && (
                 <button
@@ -185,25 +201,25 @@ export default function SettingsPage({
           </div>
         </div>
         <div className="settings-preference-list">
-          <div className={`preference-row ${!transcriptCleanupEnabled ? 'preference-row-disabled' : ''}`}>
+          <div className={`preference-row ${!isOnline || !transcriptCleanupEnabled ? 'preference-row-disabled' : ''}`}>
             <div className="preference-icon"><WandSparkles size={16} /></div>
             <div className="preference-copy">
               <strong>Automatically choose a mode</strong>
               <span>Requires Transcript cleanup. Vox sends the active app name and executable to OpenAI, or browser screen context when enabled, to choose a formatting style. Dictation starts while context is being checked.</span>
             </div>
             <label className="switch" aria-label="Automatically choose a dictation mode">
-              <input type="checkbox" checked={automaticContextEnabled} disabled={!transcriptCleanupEnabled} onChange={(event) => setAutomaticContextEnabled(event.target.checked)} />
+              <input type="checkbox" checked={automaticContextEnabled} disabled={!isOnline || !transcriptCleanupEnabled} onChange={(event) => setAutomaticContextEnabled(event.target.checked)} />
               <span className="switch-track" />
             </label>
           </div>
-          <div className={`preference-row ${!automaticContextEnabled || !transcriptCleanupEnabled ? 'preference-row-disabled' : ''}`}>
+          <div className={`preference-row ${!isOnline || !automaticContextEnabled || !transcriptCleanupEnabled ? 'preference-row-disabled' : ''}`}>
             <div className="preference-icon"><ScanEye size={16} /></div>
             <div className="preference-copy">
               <strong>Browser screen context</strong>
               <span>For browser windows only, Vox sends one screenshot of the active window—which may show page content and URL text—and, when available, the site hostname to OpenAI to choose a mode. Vox does not save the screenshot or keep it in usage history. Native apps use app name and executable details without a screenshot.</span>
             </div>
-            <label className={`switch ${!automaticContextEnabled || !transcriptCleanupEnabled ? 'switch-disabled' : ''}`} aria-label="Use screenshots for browser context">
-              <input type="checkbox" checked={browserScreenContextEnabled} disabled={!automaticContextEnabled || !transcriptCleanupEnabled} onChange={(event) => setBrowserScreenContextEnabled(event.target.checked)} />
+            <label className={`switch ${!isOnline || !automaticContextEnabled || !transcriptCleanupEnabled ? 'switch-disabled' : ''}`} aria-label="Use screenshots for browser context">
+              <input type="checkbox" checked={browserScreenContextEnabled} disabled={!isOnline || !automaticContextEnabled || !transcriptCleanupEnabled} onChange={(event) => setBrowserScreenContextEnabled(event.target.checked)} />
               <span className="switch-track" />
             </label>
           </div>
@@ -231,15 +247,46 @@ export default function SettingsPage({
         </div>
       </section>
 
-      <section className="settings-section" id="dictation-preferences">
+      <section className="settings-section" id="app-behavior">
         <div className="settings-section-heading">
-          <div className="settings-section-icon"><Volume2 size={17} /></div>
+          <div className="settings-section-icon"><Power size={17} /></div>
           <div>
-            <h2>Dictation preferences</h2>
-            <p>Control how Vox captures and prepares your words.</p>
+            <h2>App &amp; alerts</h2>
+            <p>Control startup behavior, background alerts, and sound cues.</p>
           </div>
         </div>
         <div className="settings-preference-list">
+          <div className="preference-row">
+            <div className="preference-icon"><Power size={16} /></div>
+            <div className="preference-copy">
+              <strong>Launch at startup</strong>
+              <span>Start Vox silently in the system tray on sign-in so the global shortcut always works.</span>
+            </div>
+            <label className={`switch ${isUpdatingAutostart ? 'switch-disabled' : ''}`} aria-label="Launch Vox at startup">
+              <input
+                type="checkbox"
+                checked={autostartEnabled}
+                disabled={isUpdatingAutostart}
+                onChange={(event) => onToggleAutostart(event.target.checked)}
+              />
+              <span className="switch-track" />
+            </label>
+          </div>
+          <div className="preference-row">
+            <div className="preference-icon"><Bell size={16} /></div>
+            <div className="preference-copy">
+              <strong>Background notifications</strong>
+              <span>Notify when a dictation error occurs while Vox is in the background.</span>
+            </div>
+            <label className="switch" aria-label="Show Windows notifications for background errors">
+              <input
+                type="checkbox"
+                checked={backgroundNotificationsEnabled}
+                onChange={(event) => setBackgroundNotificationsEnabled(event.target.checked)}
+              />
+              <span className="switch-track" />
+            </label>
+          </div>
           <div className="preference-row">
             <div className="preference-icon"><Volume2 size={16} /></div>
             <div className="preference-copy">
@@ -255,32 +302,63 @@ export default function SettingsPage({
               <span className="switch-track" />
             </label>
           </div>
-          <div className="preference-row">
+        </div>
+      </section>
+
+      <section className="settings-section" id="dictation-preferences">
+        <div className="settings-section-heading">
+          <div className="settings-section-icon"><WandSparkles size={17} /></div>
+          <div>
+            <h2>Dictation preferences</h2>
+            <p>Control how Vox cleans up and formats your dictated words.</p>
+          </div>
+        </div>
+        <div className="settings-preference-list">
+          <div className={`preference-row ${!isOnline ? 'preference-row-disabled' : ''}`}>
             <div className="preference-icon"><WandSparkles size={16} /></div>
             <div className="preference-copy">
               <strong>Transcript cleanup</strong>
               <span>Add punctuation, follow clear spoken corrections, and format clearly spoken lists. The finished text is sent to OpenAI for this step.</span>
             </div>
-            <label className="switch" aria-label="Polish dictated text">
+            <label className={`switch ${!isOnline ? 'switch-disabled' : ''}`} aria-label="Polish dictated text">
               <input
                 type="checkbox"
                 checked={transcriptCleanupEnabled}
+                disabled={!isOnline}
                 onChange={(event) => setTranscriptCleanupEnabled(event.target.checked)}
               />
               <span className="switch-track" />
             </label>
           </div>
-          <div className="preference-row">
+          <div className={`preference-row context-default-row ${!isOnline || !transcriptCleanupEnabled ? 'preference-row-disabled' : ''}`}>
+            <div className="preference-icon"><Gauge size={16} /></div>
+            <div className="preference-copy">
+              <strong>Cleanup effort</strong>
+              <span>Control how much reasoning OpenAI uses for self-corrections, lists, and mode formatting. None is fastest; Low is balanced; Medium is most thorough.</span>
+            </div>
+            <select
+              className="context-select"
+              value={formattingEffort}
+              disabled={!isOnline || !transcriptCleanupEnabled}
+              onChange={(event) => setFormattingEffort(event.target.value as FormattingEffort)}
+              aria-label="Choose transcript cleanup reasoning effort"
+            >
+              <option value="none">None (Fastest)</option>
+              <option value="low">Low (Balanced)</option>
+              <option value="medium">Medium (Thorough)</option>
+            </select>
+          </div>
+          <div className={`preference-row ${!isOnline || !transcriptCleanupEnabled ? 'preference-row-disabled' : ''}`}>
             <div className="preference-icon"><AlignLeft size={16} /></div>
             <div className="preference-copy">
               <strong>Faithful mode</strong>
               <span>Keep recognized words and their order; add only basic punctuation. Requires transcript cleanup.</span>
             </div>
-            <label className={`switch ${!transcriptCleanupEnabled ? 'switch-disabled' : ''}`} aria-label="Use faithful transcript mode">
+            <label className={`switch ${!isOnline || !transcriptCleanupEnabled ? 'switch-disabled' : ''}`} aria-label="Use faithful transcript mode">
               <input
                 type="checkbox"
                 checked={faithfulModeEnabled}
-                disabled={!transcriptCleanupEnabled}
+                disabled={!isOnline || !transcriptCleanupEnabled}
                 onChange={(event) => setFaithfulModeEnabled(event.target.checked)}
               />
               <span className="switch-track" />

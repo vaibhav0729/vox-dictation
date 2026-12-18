@@ -8,9 +8,17 @@ mod transcript_formatting;
 mod transcription;
 mod usage;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Serialize;
-use tauri::{Emitter, Manager};
+use tauri::{
+    Emitter, Manager, WindowEvent,
+    menu::MenuBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
 
 use audio::AudioState;
 use text_insertion::TextInsertionState;
@@ -37,12 +45,100 @@ fn get_runtime_info() -> RuntimeInfo {
 ///
 /// Multiple dependencies can enable both `ring` and `aws-lc-rs` through Cargo
 /// feature unification. Rustls then cannot choose a provider automatically.
+#[cfg(target_os = "windows")]
+fn register_windows_app_id(app: &tauri::AppHandle) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+        RegCreateKeyExW, RegSetValueExW,
+    };
+    use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    const APP_ID: &str = "io.github.vaibhav0729.vox";
+    let app_id_wide = to_wide(APP_ID);
+    unsafe {
+        let _ = SetCurrentProcessExplicitAppUserModelID(app_id_wide.as_ptr());
+    }
+
+    let icon_path = match app.path().app_local_data_dir() {
+        Ok(dir) => {
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join("vox-notification-icon.png");
+            let _ = std::fs::write(&path, include_bytes!("../icons/128x128.png"));
+            path
+        }
+        Err(_) => return,
+    };
+
+    let subkey = to_wide(&format!("Software\\Classes\\AppUserModelId\\{APP_ID}"));
+    let mut hkey = std::ptr::null_mut();
+    unsafe {
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        );
+        if status == 0 && !hkey.is_null() {
+            let name_key = to_wide("DisplayName");
+            let name_val = to_wide("Vox");
+            let _ = RegSetValueExW(
+                hkey,
+                name_key.as_ptr(),
+                0,
+                REG_SZ,
+                name_val.as_ptr().cast(),
+                (name_val.len() * 2) as u32,
+            );
+
+            let icon_key = to_wide("IconUri");
+            let icon_val = to_wide(&icon_path.to_string_lossy());
+            let _ = RegSetValueExW(
+                hkey,
+                icon_key.as_ptr(),
+                0,
+                REG_SZ,
+                icon_val.as_ptr().cast(),
+                (icon_val.len() * 2) as u32,
+            );
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
+#[allow(deprecated)] // ring is explicitly pinned in Cargo.toml
 fn install_rustls_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         rustls::crypto::ring::default_provider()
             .install_default()
             .expect("Could not install the Rustls ring crypto provider");
     }
+}
+
+fn show_and_focus_main_window(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        window
+            .set_focus()
+            .map_err(|error| format!("Could not focus Vox window: {error}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn focus_main_window(app: tauri::AppHandle) -> Result<(), String> {
+    show_and_focus_main_window(&app)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -55,11 +151,19 @@ pub fn run() {
     let handler_shortcut = push_to_talk;
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = show_and_focus_main_window(app);
+        }))
         .manage(AudioState::default())
         .manage(TranscriptionState::default())
         .manage(context::ContextState::default())
         .manage(TextInsertionState::default())
         .manage(usage::UsageState::default())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -98,6 +202,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
+            focus_main_window,
             audio::start_microphone,
             audio::stop_microphone,
             audio::get_last_capture_summary,
@@ -106,6 +211,7 @@ pub fn run() {
             credentials::save_openai_api_key,
             credentials::has_openai_api_key,
             credentials::delete_openai_api_key,
+            credentials::check_internet_connection,
             context::prepare_dictation_context,
             context::set_dictation_context_mode,
             transcription::start_transcription,
@@ -127,6 +233,16 @@ pub fn run() {
             usage::record_usage_session,
             usage::clear_usage_data
         ])
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if !ALLOW_EXIT.load(Ordering::Acquire) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .setup(move |app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -135,6 +251,51 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            #[cfg(target_os = "windows")]
+            register_windows_app_id(app.handle());
+
+            if std::env::args().any(|arg| arg == "--minimized") {
+                if let Some(main_window) = app.get_webview_window("main") {
+                    let _ = main_window.hide();
+                }
+            }
+
+            let tray_menu = MenuBuilder::new(app)
+                .text("open", "Open Vox")
+                .separator()
+                .text("quit", "Quit Vox")
+                .build()?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("vox-tray")
+                .menu(&tray_menu)
+                .tooltip("Vox — Ctrl+Shift+Space to dictate")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open" => {
+                        let _ = show_and_focus_main_window(app);
+                    }
+                    "quit" => {
+                        ALLOW_EXIT.store(true, Ordering::Release);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let _ = show_and_focus_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
 
             // Build the overlay once at startup. It stays hidden until
             // dictation begins and does not take keyboard focus, while still

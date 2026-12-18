@@ -28,8 +28,15 @@ function MainApp() {
     removeApiKey,
     dictationSoundsEnabled,
     setDictationSoundsEnabled,
+    backgroundNotificationsEnabled,
+    setBackgroundNotificationsEnabled,
+    autostartEnabled,
+    isUpdatingAutostart,
+    toggleAutostart,
     transcriptCleanupEnabled,
     setTranscriptCleanupEnabled,
+    formattingEffort,
+    setFormattingEffort,
     faithfulModeEnabled,
     setFaithfulModeEnabled,
     automaticContextEnabled,
@@ -66,6 +73,13 @@ function MainApp() {
     isExportingWav,
     exportedWavPath,
     wavExportError,
+    isOnline,
+    isCheckingConnection,
+    recheckInternetConnection,
+    quotaExhaustedMessage,
+    dismissQuotaBanner,
+    toasts,
+    dismissToast,
     handleMicrophoneClick,
     copyTranscriptToClipboard,
     exportLastCaptureWav,
@@ -75,6 +89,13 @@ function MainApp() {
     <AppShell
       currentView={currentView}
       themeMode={themeMode}
+      isOnline={isOnline}
+      isCheckingConnection={isCheckingConnection}
+      onRecheckConnection={() => void recheckInternetConnection()}
+      quotaExhaustedMessage={quotaExhaustedMessage}
+      onDismissQuotaBanner={dismissQuotaBanner}
+      toasts={toasts}
+      onDismissToast={dismissToast}
       onNavigate={(view) => {
         setCurrentView(view)
         if (view === 'usage') void refreshUsageData()
@@ -102,8 +123,15 @@ function MainApp() {
           removeApiKey={() => void removeApiKey()}
           dictationSoundsEnabled={dictationSoundsEnabled}
           setDictationSoundsEnabled={setDictationSoundsEnabled}
+          backgroundNotificationsEnabled={backgroundNotificationsEnabled}
+          setBackgroundNotificationsEnabled={setBackgroundNotificationsEnabled}
+          autostartEnabled={autostartEnabled}
+          isUpdatingAutostart={isUpdatingAutostart}
+          onToggleAutostart={(enabled) => void toggleAutostart(enabled)}
           transcriptCleanupEnabled={transcriptCleanupEnabled}
           setTranscriptCleanupEnabled={setTranscriptCleanupEnabled}
+          formattingEffort={formattingEffort}
+          setFormattingEffort={setFormattingEffort}
           faithfulModeEnabled={faithfulModeEnabled}
           setFaithfulModeEnabled={setFaithfulModeEnabled}
           automaticContextEnabled={automaticContextEnabled}
@@ -112,6 +140,7 @@ function MainApp() {
           setBrowserScreenContextEnabled={setBrowserScreenContextEnabled}
           defaultContextMode={defaultContextMode}
           setDefaultContextMode={setDefaultContextMode}
+          isOnline={isOnline}
         />
       ) : currentView === 'usage' ? (
         <UsagePage
@@ -133,6 +162,7 @@ function MainApp() {
           waveformHeights={waveformHeights}
           audioReactiveStyle={audioReactiveStyle}
           apiKeyConfigured={apiKeyConfigured}
+          isOnline={isOnline}
           transcript={transcript}
           rawTranscript={rawTranscript}
           transcriptPartial={transcriptPartial}

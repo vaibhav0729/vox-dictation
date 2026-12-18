@@ -116,13 +116,10 @@ export default function UsagePage({
     }
   }, [range, activityBuckets.length])
 
-  useEffect(() => {
-    if (!usageData.sessions.length) setVisibleSessionCount(SESSION_PAGE_SIZE)
-  }, [usageData.sessions.length])
-
   const orderedSessions = [...usageData.sessions].reverse()
-  const visibleSessions = orderedSessions.slice(0, visibleSessionCount)
-  const hasMoreSessions = visibleSessionCount < orderedSessions.length
+  const effectiveVisibleCount = orderedSessions.length === 0 ? SESSION_PAGE_SIZE : visibleSessionCount
+  const visibleSessions = orderedSessions.slice(0, effectiveVisibleCount)
+  const hasMoreSessions = effectiveVisibleCount < orderedSessions.length
 
   return (
     <div className="usage-page">
@@ -259,6 +256,7 @@ export default function UsagePage({
                   <div className="usage-session-main">
                     <strong>{usageData.appAttributionEnabled && session.appName ? session.appName : 'Dictation session'}</strong>
                     <span>{new Date(session.timestampMs).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>
+                    {session.detail && <span className="usage-session-detail">{session.detail}</span>}
                   </div>
                   <span className="usage-session-duration">{formatDuration(session.durationMs)}</span>
                   <SessionOutcome outcome={session.outcome} />

@@ -1,65 +1,91 @@
 # Vox
 
-**Open-source Windows dictation for technical work.**
+**Open-source voice dictation for Windows.**
 
-Vox lets you speak into the app you are already using. Press the global shortcut once to start recording, speak, then press it again to stop. Vox streams audio to OpenAI for transcription and inserts the finished transcript into the app that was active when you started.
+Vox lets you speak directly into the app you are already using. Press the global shortcut once to start listening, speak naturally, and press it again (or click **Done**) to finish. Vox streams your microphone audio to OpenAI Realtime, formats the transcript for the context you are working in, and inserts the result into the active window.
 
-Vox is in early development. The current build is an experimental Windows desktop app, not a production release. See [the V1 requirements](docs/VOX_V1_REQUIREMENTS.md) for the agreed scope, priorities, and acceptance criteria.
+---
 
-## Current capabilities
+## Features
 
-- Global toggle shortcut: **Ctrl + Shift + Space** (press once to start, again to stop)
-- Windows microphone capture and live OpenAI Realtime transcription
-- Floating recording status indicator
-- Automatic insertion into the original foreground app, with clipboard recovery when insertion cannot complete
-- OpenAI API key stored in Windows Credential Manager
-- Transcript copy and explicit WAV export for the most recent capture
-- Personal vocabulary stored locally and used as spelling hints during regular transcript cleanup
-- Faithful mode that permits punctuation and capitalization changes while guarding against word substitutions
-- Usage overview stored locally, including an optional app breakdown
+- **Global toggle shortcut**: Press `Ctrl + Shift + Space` from any Windows app to start and finish dictation.
+- **Floating dictation overlay**: Draggable, non-focus-stealing overlay with a live audio-reactive waveform, processing indicators, quick format switcher, **Discard**, and **Done** actions.
+- **Context & formatting modes**:
+  - **General**: Natural punctuation and readable sentences.
+  - **Email**: Formats spoken greetings, body paragraphs, and sign-offs without inventing content.
+  - **Developer**: Preserves technical terms, file paths, CLI flags, and code identifiers without wrapping prose in markdown code fences.
+  - **Prompt**: Preserves instructions, constraints, and requirements cleanly without executing or answering them.
+  - **Notes**: Turns spoken lists and tasks into tidy bullets while keeping ordinary prose as prose.
+- **Configurable cleanup effort & Faithful mode**: Choose **None**, **Low**, or **Medium** reasoning effort for transcript cleanup, or enable **Faithful mode** to keep your exact recognized words and order.
+- **Personal vocabulary**: Store custom names, acronyms, and technical terms locally as spelling hints for cleanup.
+- **Local activity & app breakdown**: Track dictation time, session count, word estimates, and optional foreground app usage locally on your device.
+- **System tray, autostart & background alerts**: Closes to the Windows system tray, supports silent `--minimized` launch at startup, prevents duplicate instances, and shows native Windows notifications if an error occurs while Vox is in the background.
+- **Offline & quota awareness**: Live OpenAI API key verification before saving, automatic offline detection with dictation lockouts, and clear quota/spend-limit alerts.
 
-## Data and privacy
+---
 
-Vox is cloud-based in its current form. During dictation, microphone audio is streamed to OpenAI for transcription. You provide and pay for your own OpenAI API key; Vox does not provide a shared API key or its own transcription backend.
+## Install (Windows)
 
-The API key is stored in Windows Credential Manager and is used by the native Rust runtime. Vox does not intentionally save the recording as a file automatically. Audio is held in memory for the active capture and most recent completed capture; choosing **Export WAV** writes that recording to a file. Transcript history is not currently implemented. The Windows insertion flow temporarily uses the clipboard to paste text and attempts to restore its previous contents.
+Download the latest installer from [GitHub Releases](https://github.com/vaibhav0729/vox-dictation/releases):
 
-When regular transcript cleanup is enabled, Vox sends the final transcript and your personal vocabulary terms to OpenAI for punctuation, clear corrections, list formatting, and spelling hints. Faithful mode sends the transcript for punctuation and capitalization, but not the vocabulary list; it rejects cleanup results that change the recognized word sequence. The original transcription remains available in the Dictation page when cleanup changes it. Vocabulary and usage data are stored locally and are not synced.
+- **`Vox_0.1.0_x64-setup.exe`** (Recommended — NSIS per-user installer)
+- **`Vox_0.1.0_x64_en-US.msi`** (MSI installer)
 
-OpenAI processes audio under its API terms and data controls. Review OpenAI's current policies before using Vox with sensitive information. Vox's local behavior and OpenAI's retention behavior are separate.
+Launch Vox, open **Settings**, and save your own OpenAI API key (`platform.openai.com/api-keys`).
 
-## Run from source
+---
 
-Prerequisites: Node.js/npm, the Rust toolchain, and the Windows build prerequisites required by Tauri 2.
+## Data, Privacy & Security
+
+- **Bring your own API key**: Vox does not include a shared API key or proxy server. Audio is streamed directly from your device to OpenAI Realtime using your key, and usage is billed to your OpenAI account.
+- **Native credential storage**: Your OpenAI API key is verified with OpenAI before saving and stored in **Windows Credential Manager** (`io.github.vaibhav0729.vox`). The key is loaded only in Rust and is never exposed to the frontend.
+- **No transcript history**: Vox does not persist a history of your dictated transcripts. Audio is kept in memory only for the active capture and most recent capture (for optional **Export WAV**).
+- **Local-only preferences & usage**: Personal vocabulary and usage summaries are stored locally on your device.
+- **Optional browser context**: When automatic mode detection and browser screen context are enabled, Vox may send the foreground app name/executable (and for browsers, one active-window screenshot and hostname) to OpenAI to choose the formatting mode. Nothing is saved to disk.
+- **Hardened WebView**: Runs with a strict Tauri Content Security Policy (CSP) and least-privilege capability scopes.
+
+---
+
+## Run & Build from Source
+
+**Prerequisites**: Windows 10/11, Node.js (npm), Rust toolchain (`rustup`), and [Tauri 2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```powershell
+# Install frontend dependencies
 npm install
+
+# Run in development mode
 npx tauri dev
-```
 
-Launch Vox, open **Settings**, save an OpenAI API key, then focus a text field in another app and press **Ctrl + Shift + Space** to start dictation. Press the shortcut again to stop. The transcript is inserted into the app that was foreground when dictation started.
-
-To build the frontend by itself:
-
-```powershell
+# Lint, typecheck, and build frontend
+npm run lint
 npm run build
+
+# Run Rust unit tests
+cd src-tauri
+cargo test --no-fail-fast
+cd ..
+
+# Build Windows installers (.exe and .msi)
+npx tauri build
 ```
 
-## Known limits
+---
 
-- Windows is the supported desktop platform; native text insertion is Windows-specific.
-- OpenAI Realtime is the only transcription provider. An internet connection and a valid API key are required.
-- Dictation is toggle-based by design. The shortcut's key release does not stop recording.
-- Vocabulary hints apply during regular cleanup only. They cannot guarantee that the transcription model will recognize a misheard name or technical term correctly.
-- Faithful mode prevents cleanup from changing recognized words, but it cannot repair mistakes already present in the transcription model's raw result.
-- Transcript history, advanced per-app context modes, and multi-provider support are not currently implemented.
-- Text insertion depends on the destination app accepting Windows paste input. Elevated apps and remote sessions can behave differently; Vox keeps the transcript available if insertion fails.
-- The product plan is evolving. No release-readiness or broad compatibility claim is made yet.
+## Known Limits
+
+- **Windows-first**: Global text insertion and foreground context detection are implemented for Windows.
+- **Internet & OpenAI required**: Vox requires an active internet connection and a valid OpenAI API key with available quota.
+- **Elevated / remote windows**: Windows UIPI blocks paste input into elevated (Administrator) windows unless Vox is run at the same privilege level; Vox preserves the transcript in the app and clipboard if insertion fails.
+
+---
 
 ## Contributing
 
-Vox is an open-source project. The current requirements and contribution process are being established. Please open an issue before starting large changes so the work can be aligned with the Windows-first scope.
+Issues and pull requests are welcome. Please open an issue before starting large changes so we can align on scope and Windows compatibility.
+
+---
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE).

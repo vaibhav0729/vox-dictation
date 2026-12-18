@@ -3,7 +3,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Vox",
   "version": "0.1.0",
-  "identifier": "com.camello.vox",
+  "identifier": "io.github.vaibhav0729.vox",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
@@ -23,12 +23,14 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' asset: https://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost"
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "msi"],
+    "publisher": "vaibhav0729",
+    "shortDescription": "Open-source voice dictation for Windows",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

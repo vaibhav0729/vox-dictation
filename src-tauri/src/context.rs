@@ -617,3 +617,38 @@ fn capture_window_png(window: isize) -> Result<(Vec<u8>, u32, u32), String> {
         Ok((png_data, width as u32, height as u32))
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_hostname_extracts_http_and_https_hosts_only() {
+        assert_eq!(
+            normalize_hostname("https://Mail.Google.com/mail/u/0/#inbox"),
+            Some("mail.google.com".to_string())
+        );
+        assert_eq!(
+            normalize_hostname("http://localhost:4321/preview"),
+            Some("localhost".to_string())
+        );
+        assert_eq!(
+            normalize_hostname("chatgpt.com/c/123"),
+            Some("chatgpt.com".to_string())
+        );
+        assert_eq!(normalize_hostname("javascript:alert(1)"), None);
+        assert_eq!(normalize_hostname("file:///C:/secret.txt"), None);
+        assert_eq!(normalize_hostname("https://bad\nhost.com"), None);
+        assert_eq!(normalize_hostname(""), None);
+    }
+
+    #[test]
+    fn is_browser_process_matches_supported_browsers_case_insensitively() {
+        assert!(is_browser_process("Chrome.EXE"));
+        assert!(is_browser_process("msedge.exe"));
+        assert!(is_browser_process("brave.exe"));
+        assert!(!is_browser_process("Code.exe"));
+        assert!(!is_browser_process("notepad.exe"));
+    }
+}

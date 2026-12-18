@@ -1,8 +1,13 @@
-use keyring::{Entry, Error as KeyringError};
+use std::time::Duration;
 
-const SERVICE_NAME: &str = "com.camello.vox";
+use keyring::{Entry, Error as KeyringError};
+use reqwest::{Client, StatusCode};
+use serde_json::Value;
+
+const SERVICE_NAME: &str = "io.github.vaibh0729.vox";
 const API_KEY_USERNAME: &str = "openai-api-key";
 const MAX_API_KEY_BYTES: usize = 2048;
+const OPENAI_MODELS_URL: &str = "https://api.openai.com/v1/models";
 
 fn api_key_entry() -> Result<Entry, String> {
     Entry::new(SERVICE_NAME, API_KEY_USERNAME)
@@ -20,23 +25,82 @@ fn validate_api_key(api_key: &str) -> Result<&str, String> {
         return Err("OpenAI API key exceeds the supported length.".into());
     }
 
-    if !api_key.is_ascii() || api_key.chars().any(char::is_control) {
-        return Err("OpenAI API key contains invalid characters.".into());
+    if !api_key.is_ascii() || api_key.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("OpenAI API key contains invalid characters or whitespace.".into());
     }
 
     Ok(api_key)
 }
 
-/// Stores the API key in the operating system's secure credential store.
+fn interpret_key_verification_response(status: StatusCode, body: &str) -> Result<(), String> {
+    if status.is_success() {
+        return Ok(());
+    }
+
+    let parsed: Option<Value> = serde_json::from_str(body).ok();
+    let code = parsed
+        .as_ref()
+        .and_then(|v| v.get("error"))
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN || code == "invalid_api_key" {
+        return Err("That OpenAI API key is invalid or revoked. Nothing was saved.".into());
+    }
+    if code == "insufficient_quota" || status.as_u16() == 402 {
+        return Err("This OpenAI API key has no remaining credits or quota. Check your OpenAI billing; nothing was saved.".into());
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err("OpenAI rate limit or quota reached while verifying this key. Please try again shortly.".into());
+    }
+
+    Err(format!(
+        "OpenAI could not verify this API key (HTTP {status}). Nothing was saved."
+    ))
+}
+
+async fn verify_openai_api_key(api_key: &str) -> Result<(), String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| format!("Could not initialize network client: {error}"))?;
+
+    let response = client
+        .get(OPENAI_MODELS_URL)
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .map_err(|_| {
+            "Could not reach OpenAI to verify your API key. Check your internet connection and try again."
+                .to_string()
+        })?;
+
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    interpret_key_verification_response(status, &body)
+}
+
+/// Checks whether the device can reach OpenAI over HTTPS.
+#[tauri::command]
+pub async fn check_internet_connection() -> bool {
+    let Ok(client) = Client::builder().timeout(Duration::from_secs(3)).build() else {
+        return false;
+    };
+    client.head(OPENAI_MODELS_URL).send().await.is_ok()
+}
+
+/// Verifies and stores the API key in the operating system's secure credential store.
 ///
 /// The secret is never returned to the frontend.
 #[tauri::command]
-pub fn save_openai_api_key(api_key: String) -> Result<(), String> {
-    let validated_key = validate_api_key(&api_key)?;
-    let entry = api_key_entry()?;
+pub async fn save_openai_api_key(api_key: String) -> Result<(), String> {
+    let validated_key = validate_api_key(&api_key)?.to_string();
+    verify_openai_api_key(&validated_key).await?;
 
+    let entry = api_key_entry()?;
     entry
-        .set_password(validated_key)
+        .set_password(&validated_key)
         .map_err(|error| format!("Could not securely save the OpenAI API key: {error}"))
 }
 
@@ -112,7 +176,30 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_ascii_characters() {
+    fn rejects_internal_whitespace_and_non_ascii() {
         assert!(validate_api_key("sk-test-🔑").is_err());
+        assert!(validate_api_key("sk-test invalid").is_err());
+        assert!(validate_api_key("sk-test\tinvalid").is_err());
+    }
+
+    #[test]
+    fn interprets_openai_key_verification_responses() {
+        assert!(interpret_key_verification_response(StatusCode::OK, "{}").is_ok());
+
+        let invalid = interpret_key_verification_response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":{"code":"invalid_api_key","message":"Incorrect API key"}}"#,
+        );
+        assert!(invalid.unwrap_err().contains("invalid or revoked"));
+
+        let quota = interpret_key_verification_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+        );
+        assert!(quota.unwrap_err().contains("no remaining credits"));
+
+        let server_err =
+            interpret_key_verification_response(StatusCode::INTERNAL_SERVER_ERROR, "");
+        assert!(server_err.unwrap_err().contains("HTTP 500"));
     }
 }

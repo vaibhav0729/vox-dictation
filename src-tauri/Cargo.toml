@@ -1,10 +1,10 @@
 [package]
 name = "app"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
-license = ""
-repository = ""
+description = "Open-source voice dictation for Windows"
+authors = ["vaibhav0729"]
+license = "MIT"
+repository = "https://github.com/vaibhav0729/vox-dictation"
 edition = "2024"
 rust-version = "1.92"
 
@@ -21,8 +21,11 @@ tauri-build = { version = "2.8.1", features = [] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2.13.1", features = [] }
+tauri = { version = "2.13.1", features = ["tray-icon"] }
 tauri-plugin-log = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
 cpal = { version = "0.18.2", features = ["realtime"] }
 tauri-plugin-global-shortcut = "2.4.1"
 rtrb = "0.4.1"
@@ -36,7 +39,7 @@ base64 = "0.23.1"
 png = "0.18.1"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider", "http2"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility"] }
 url = "2.5.8"
 arboard = { version = "3.7.0", default-features = false }

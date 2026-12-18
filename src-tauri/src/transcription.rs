@@ -109,6 +109,7 @@ pub async fn start_transcription(
     context_session_id: String,
     default_context_mode: String,
     polish_transcript: bool,
+    formatting_effort: Option<String>,
     faithful_mode: bool,
     personal_vocabulary: Vec<String>,
     state: State<'_, TranscriptionState>,
@@ -151,7 +152,18 @@ pub async fn start_transcription(
     let connect_result = timeout(CONNECT_TIMEOUT, connect_async(request))
         .await
         .map_err(|_| "Timed out while connecting to OpenAI Realtime".to_string())?
-        .map_err(|error| format!("Could not connect to OpenAI Realtime: {error}"))?;
+        .map_err(|error| {
+            let text = error.to_string();
+            if text.contains("429") || text.to_ascii_lowercase().contains("quota") {
+                let msg = "OpenAI API quota reached or rate-limited while connecting. Check your OpenAI billing or replace your key.".to_string();
+                let _ = app.emit("openai-quota-exhausted", msg.clone());
+                msg
+            } else if text.contains("401") || text.contains("403") {
+                "OpenAI rejected your API key during connection. Check your key in Settings.".to_string()
+            } else {
+                format!("Could not connect to OpenAI Realtime: {error}")
+            }
+        })?;
 
     let (mut socket, _response) = connect_result;
 
@@ -198,7 +210,13 @@ pub async fn start_transcription(
 
                     match event.get("type").and_then(Value::as_str) {
                         Some("session.updated") => return Ok(()),
-                        Some("error") => return Err(openai_error_message(&event)),
+                        Some("error") => {
+                            let msg = openai_error_message(&event);
+                            if is_quota_error(&event) {
+                                let _ = app.emit("openai-quota-exhausted", msg.clone());
+                            }
+                            return Err(msg);
+                        }
                         _ => {}
                     }
                 }
@@ -258,6 +276,7 @@ pub async fn start_transcription(
             current,
             session_id,
             polish_transcript,
+            formatting_effort.as_deref().unwrap_or("low").to_string(),
             faithful_mode,
             personal_vocabulary,
             context_mode,
@@ -349,6 +368,7 @@ async fn run_realtime_session(
     current: Arc<Mutex<Option<SessionHandle>>>,
     session_id: u64,
     polish_transcript: bool,
+    formatting_effort: String,
     faithful_mode: bool,
     personal_vocabulary: Vec<String>,
     mut context_mode: Option<oneshot::Receiver<crate::context::ContextMode>>,
@@ -459,14 +479,22 @@ async fn run_realtime_session(
                                     let api_key = crate::credentials::load_openai_api_key();
                                     match api_key {
                                         Ok(api_key) => {
-                                            crate::transcript_formatting::format_transcript(
+                                            let result = crate::transcript_formatting::format_transcript(
                                                 &api_key,
                                                 &raw_transcript,
                                                 &personal_vocabulary,
                                                 faithful_mode,
                                                 selected_mode,
+                                                &formatting_effort,
                                             )
-                                            .await
+                                            .await;
+                                            if let Some(error) = result.error {
+                                                if result.quota_exhausted {
+                                                    let _ = app.emit("openai-quota-exhausted", error.clone());
+                                                }
+                                                let _ = app.emit("transcription-error", error);
+                                            }
+                                            result.text
                                         }
                                         Err(_) => raw_transcript.clone(),
                                     }
@@ -495,15 +523,20 @@ async fn run_realtime_session(
                                 // Realtime `error` event. Surface the provider
                                 // reason and terminate this session so the UI
                                 // cannot remain stuck in "Finishing up".
-                                let _ = app.emit(
-                                    "transcription-error",
-                                    openai_error_message(&event),
-                                );
+                                let msg = openai_error_message(&event);
+                                if is_quota_error(&event) {
+                                    let _ = app.emit("openai-quota-exhausted", msg.clone());
+                                }
+                                let _ = app.emit("transcription-error", msg);
                                 terminal_status = "error";
                                 break 'session;
                             }
                             Some("error") => {
-                                let _ = app.emit("transcription-error", openai_error_message(&event));
+                                let msg = openai_error_message(&event);
+                                if is_quota_error(&event) {
+                                    let _ = app.emit("openai-quota-exhausted", msg.clone());
+                                }
+                                let _ = app.emit("transcription-error", msg);
                                 terminal_status = "error";
                                 break 'session;
                             }
@@ -561,6 +594,27 @@ fn encode_pcm16_base64(samples: &[i16]) -> String {
     }
 
     BASE64.encode(bytes)
+}
+
+fn is_quota_error(event: &Value) -> bool {
+    let error = event.get("error");
+    let code = error
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let err_type = error
+        .and_then(|e| e.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let message = error
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    code == "insufficient_quota"
+        || err_type == "insufficient_quota"
+        || message.contains("exceeded your current quota")
+        || message.contains("billing")
 }
 
 fn openai_error_message(event: &Value) -> String {

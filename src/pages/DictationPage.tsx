@@ -12,6 +12,7 @@ type DictationPageProps = {
   waveformHeights: number[]
   audioReactiveStyle: AudioReactiveStyle
   apiKeyConfigured: boolean | null
+  isOnline: boolean
   transcript: string
   rawTranscript: string
   transcriptPartial: string
@@ -42,6 +43,7 @@ export default function DictationPage({
   waveformHeights,
   audioReactiveStyle,
   apiKeyConfigured,
+  isOnline,
   transcript,
   rawTranscript,
   transcriptPartial,
@@ -76,7 +78,7 @@ export default function DictationPage({
       <section className={`studio-card ${isListening ? 'is-listening' : ''} ${isSpeaking ? 'is-speaking' : ''}`} style={audioReactiveStyle}>
         <div className="studio-topline" aria-live="polite">
           <span className={`studio-state-dot ${isListening || isProcessing ? 'active' : ''}`} />
-          <span>{statusText}</span>
+          <span>{!isOnline && !isListening ? 'Offline' : statusText}</span>
         </div>
 
         <div className="studio-center">
@@ -84,9 +86,9 @@ export default function DictationPage({
             className={`mic-orb ${isListening ? 'active' : ''}`}
             type="button"
             onClick={onMicrophoneClick}
-            disabled={micStarting}
-            aria-label={isListening ? 'Stop dictation' : 'Start dictation'}
-            title={isListening ? 'Stop dictation' : 'Start dictation'}
+            disabled={micStarting || (!isOnline && !isListening)}
+            aria-label={isListening ? 'Stop dictation' : !isOnline ? 'Dictation unavailable offline' : 'Start dictation'}
+            title={isListening ? 'Stop dictation' : !isOnline ? 'Reconnect to the internet to dictate' : 'Start dictation'}
           >
             {isProcessing && !isListening
               ? <LoaderCircle className="button-spinner" size={22} />
@@ -94,15 +96,17 @@ export default function DictationPage({
                 ? <Square size={18} fill="currentColor" />
                 : <Mic size={22} strokeWidth={1.8} />}
           </button>
-          <h2>{micStarting ? 'Getting things ready' : isListening ? 'Vox is listening' : isProcessing ? statusText : 'Ready to dictate'}</h2>
+          <h2>{!isOnline && !isListening ? 'You’re offline' : micStarting ? 'Getting things ready' : isListening ? 'Vox is listening' : isProcessing ? statusText : 'Ready to dictate'}</h2>
           <p className="studio-description">
-            {captureSource === 'shortcut'
-              ? 'Press Ctrl + Shift + Space again or stop here to finish.'
-              : isListening
-                ? 'Speak naturally. Your words will appear in the transcript below.'
-                : isProcessing
-                  ? 'Your audio is being prepared. This should only take a moment.'
-                  : 'Click the microphone or use your global shortcut to begin.'}
+            {!isOnline && !isListening
+              ? 'Vox needs an internet connection to stream audio and transcribe with OpenAI.'
+              : captureSource === 'shortcut'
+                ? 'Press Ctrl + Shift + Space again or stop here to finish.'
+                : isListening
+                  ? 'Speak naturally. Your words will appear in the transcript below.'
+                  : isProcessing
+                    ? 'Your audio is being prepared. This should only take a moment.'
+                    : 'Click the microphone or use your global shortcut to begin.'}
           </p>
           <div className={`voice-waveform ${isListening ? 'listening' : ''} ${isSpeaking ? 'speaking' : ''}`} role="img" aria-label={isSpeaking ? 'Voice activity detected' : isListening ? 'Waiting for speech' : 'Microphone idle'}>
             {waveformHeights.map((height, index) => (
@@ -194,12 +198,12 @@ export default function DictationPage({
           <div className="inline-message error-message" role="alert">
             {transcriptionError.match(/empty transcript|no transcript|no speech|no words/i)
               ? 'Vox didn’t catch any words this time. Try speaking a little closer to the microphone.'
-              : 'Vox couldn’t finish this dictation. Check your connection and try again.'}
+              : transcriptionError}
           </div>
         )}
         {micError && !transcriptionError && (
           <div className="inline-message error-message" role="alert">
-            Vox couldn’t start the microphone. Check your input device and permissions, then try again.
+            {micError}
           </div>
         )}
       </section>

@@ -117,6 +117,37 @@ pub fn get_usage_data(app: AppHandle, state: State<'_, UsageState>) -> Result<Us
     state.load(&app)
 }
 
+fn clear_app_attribution(data: &mut UsageData) {
+    data.app_attribution_enabled = false;
+    for session in &mut data.sessions {
+        session.app_name = None;
+        session.app_icon = None;
+    }
+    data.app_icons.clear();
+}
+
+fn apply_recorded_session(data: &mut UsageData, mut record: UsageSession) {
+    if !data.app_attribution_enabled {
+        record.app_name = None;
+        record.app_icon = None;
+    } else {
+        record.app_name = record
+            .app_name
+            .take()
+            .map(|name| name.chars().take(80).collect::<String>());
+        if let (Some(name), Some(icon)) = (record.app_name.as_ref(), record.app_icon.take()) {
+            if icon.starts_with("data:image/bmp;base64,") && icon.len() < 20_000 {
+                data.app_icons.entry(name.clone()).or_insert(icon);
+            }
+        }
+    }
+    record.detail = record
+        .detail
+        .take()
+        .map(|detail| detail.chars().take(240).collect::<String>());
+    data.sessions.push(record);
+}
+
 #[tauri::command]
 pub fn set_app_attribution(
     enabled: bool,
@@ -124,12 +155,10 @@ pub fn set_app_attribution(
     state: State<'_, UsageState>,
 ) -> Result<UsageData, String> {
     state.update(&app, |data| {
-        data.app_attribution_enabled = enabled;
-        if !enabled {
-            for session in &mut data.sessions {
-                session.app_name = None;
-            }
-            data.app_icons.clear();
+        if enabled {
+            data.app_attribution_enabled = true;
+        } else {
+            clear_app_attribution(data);
         }
     })
 }
@@ -150,32 +179,12 @@ pub fn get_captured_app_icon(
 
 #[tauri::command]
 pub fn record_usage_session(
-    mut record: UsageSession,
+    record: UsageSession,
     app: AppHandle,
     state: State<'_, UsageState>,
 ) -> Result<UsageData, String> {
-    // Session metrics are local by design. App identity is stored only after
-    // the user enables app attribution in the Usage screen.
     state.update(&app, |data| {
-        if !data.app_attribution_enabled {
-            record.app_name = None;
-            record.app_icon = None;
-        } else {
-            record.app_name = record
-                .app_name
-                .take()
-                .map(|name| name.chars().take(80).collect::<String>());
-            if let (Some(name), Some(icon)) = (record.app_name.as_ref(), record.app_icon.take()) {
-                if icon.starts_with("data:image/bmp;base64,") && icon.len() < 20_000 {
-                    data.app_icons.entry(name.clone()).or_insert(icon);
-                }
-            }
-        }
-        record.detail = record
-            .detail
-            .take()
-            .map(|detail| detail.chars().take(240).collect::<String>());
-        data.sessions.push(record);
+        apply_recorded_session(data, record);
     })
 }
 
@@ -185,4 +194,63 @@ pub fn clear_usage_data(app: AppHandle, state: State<'_, UsageState>) -> Result<
         data.sessions.clear();
         data.app_icons.clear();
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session(app_name: Option<&str>, app_icon: Option<&str>, detail: Option<&str>) -> UsageSession {
+        UsageSession {
+            id: "s1".to_string(),
+            timestamp_ms: 1_700_000_000_000,
+            duration_ms: 4_200,
+            words_estimate: 14,
+            app_name: app_name.map(str::to_string),
+            app_icon: app_icon.map(str::to_string),
+            outcome: "inserted".to_string(),
+            detail: detail.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn records_app_metadata_and_truncates_fields_when_attribution_enabled() {
+        let mut data = UsageData::default();
+        let long_name = "A".repeat(120);
+        let long_detail = "B".repeat(300);
+        let valid_icon = "data:image/bmp;base64,Qk0=";
+
+        apply_recorded_session(
+            &mut data,
+            sample_session(Some(&long_name), Some(valid_icon), Some(&long_detail)),
+        );
+
+        assert_eq!(data.sessions.len(), 1);
+        let stored_name = data.sessions[0].app_name.as_deref().unwrap();
+        assert_eq!(stored_name.chars().count(), 80);
+        assert_eq!(data.sessions[0].detail.as_deref().unwrap().chars().count(), 240);
+        assert_eq!(data.app_icons.get(stored_name).map(String::as_str), Some(valid_icon));
+    }
+
+    #[test]
+    fn rejects_non_bmp_or_oversized_icons_and_strips_when_disabled() {
+        let mut data = UsageData::default();
+        apply_recorded_session(
+            &mut data,
+            sample_session(Some("Chrome"), Some("https://evil.example/icon.png"), None),
+        );
+        assert!(data.app_icons.is_empty());
+
+        data.app_attribution_enabled = false;
+        apply_recorded_session(
+            &mut data,
+            sample_session(Some("VS Code"), Some("data:image/bmp;base64,Qk0="), None),
+        );
+        assert_eq!(data.sessions[1].app_name, None);
+        assert_eq!(data.sessions[1].app_icon, None);
+
+        clear_app_attribution(&mut data);
+        assert!(data.sessions.iter().all(|s| s.app_name.is_none()));
+        assert!(data.app_icons.is_empty());
+    }
 }

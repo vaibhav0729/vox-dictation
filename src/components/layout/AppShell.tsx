@@ -1,7 +1,7 @@
-import { AudioLines, BarChart3, BookText, Settings2 } from 'lucide-react'
+import { AlertCircle, AlertTriangle, AudioLines, BarChart3, BookText, CheckCircle2, RefreshCw, Settings2, WifiOff, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import voxLogo from '../../assets/vox-logo.png'
-import type { AppView, ThemeMode } from '../../types'
+import type { AppView, ThemeMode, ToastMessage } from '../../types'
 
 const VIEW_LABELS: Record<AppView, string> = {
   dictation: 'Dictation',
@@ -13,11 +13,30 @@ const VIEW_LABELS: Record<AppView, string> = {
 type AppShellProps = {
   currentView: AppView
   themeMode: ThemeMode
+  isOnline: boolean
+  isCheckingConnection: boolean
+  onRecheckConnection: () => void
+  quotaExhaustedMessage: string | null
+  onDismissQuotaBanner: () => void
+  toasts: ToastMessage[]
+  onDismissToast: (id: string) => void
   onNavigate: (view: AppView) => void
   children: ReactNode
 }
 
-export default function AppShell({ currentView, themeMode, onNavigate, children }: AppShellProps) {
+export default function AppShell({
+  currentView,
+  themeMode,
+  isOnline,
+  isCheckingConnection,
+  onRecheckConnection,
+  quotaExhaustedMessage,
+  onDismissQuotaBanner,
+  toasts,
+  onDismissToast,
+  onNavigate,
+  children,
+}: AppShellProps) {
   return (
     <div className="app-shell" data-theme={themeMode}>
       <aside className="sidebar" aria-label="Main navigation">
@@ -88,6 +107,61 @@ export default function AppShell({ currentView, themeMode, onNavigate, children 
             </div>
           )}
         </header>
+
+        {toasts.length > 0 && (
+          <div className="toast-stack" role="region" aria-label="Notifications" aria-live="polite">
+            {toasts.map((toast) => (
+              <div key={toast.id} className={`toast-item toast-${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'}>
+                <span className="toast-icon" aria-hidden="true">
+                  {toast.kind === 'error'
+                    ? <AlertCircle size={15} />
+                    : toast.kind === 'warning'
+                      ? <AlertTriangle size={15} />
+                      : <CheckCircle2 size={15} />}
+                </span>
+                <span className="toast-text">{toast.message}</span>
+                <button className="toast-close" type="button" onClick={() => onDismissToast(toast.id)} aria-label="Dismiss notification">
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {!isOnline && (
+          <div className="offline-banner" role="alert">
+            <div className="offline-banner-icon" aria-hidden="true">
+              <WifiOff size={15} />
+            </div>
+            <div className="offline-banner-copy">
+              <strong>You’re offline</strong>
+              <span>Dictation, transcription, and API key verification are paused until you’re back online.</span>
+            </div>
+            <span className="offline-pill">OFFLINE</span>
+            <button className="offline-retry" type="button" onClick={onRecheckConnection} disabled={isCheckingConnection}>
+              <RefreshCw size={12} className={isCheckingConnection ? 'button-spinner' : ''} aria-hidden="true" />
+              {isCheckingConnection ? 'Checking…' : 'Check again'}
+            </button>
+          </div>
+        )}
+
+        {quotaExhaustedMessage && (
+          <div className="quota-banner" role="alert">
+            <div className="quota-banner-icon" aria-hidden="true">
+              <AlertTriangle size={15} />
+            </div>
+            <div className="quota-banner-copy">
+              <strong>OpenAI quota reached</strong>
+              <span>{quotaExhaustedMessage}</span>
+            </div>
+            <button className="offline-retry" type="button" onClick={() => onNavigate('settings')}>
+              Open Settings
+            </button>
+            <button className="quota-dismiss" type="button" onClick={onDismissQuotaBanner} aria-label="Dismiss quota warning">
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
         <div className="workspace">
           <div className={`workspace-page workspace-page-${currentView}`}>{children}</div>

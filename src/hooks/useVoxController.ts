@@ -2,14 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
+import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart'
 import type {
   AppView,
   AudioCaptureSummary,
   AudioReactiveStyle,
   CaptureSource,
   ContextMode,
+  FormattingEffort,
   ThemeMode,
   TextInsertionResult,
+  ToastKind,
+  ToastMessage,
   TranscriptionStatus,
   UsageData,
   UsageSession,
@@ -85,6 +91,10 @@ export default function useVoxController() {
     useState<string | null>(null)
   const [wavExportError, setWavExportError] =
     useState<string | null>(null)
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true))
+  const [isCheckingConnection, setIsCheckingConnection] = useState(false)
+  const [quotaExhaustedMessage, setQuotaExhaustedMessage] = useState<string | null>(null)
+  const [toasts, setToasts] = useState<ToastMessage[]>([])
 
   const [currentView, setCurrentView] = useState<AppView>('dictation')
   const [usageData, setUsageData] = useState<UsageData>({ appAttributionEnabled: false, sessions: [] })
@@ -114,11 +124,28 @@ export default function useVoxController() {
       return true
     }
   })
+  const [backgroundNotificationsEnabled, setBackgroundNotificationsEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('vox.backgroundNotificationsEnabled') !== 'false'
+    } catch {
+      return true
+    }
+  })
+  const [autostartEnabled, setAutostartEnabled] = useState(true)
+  const [isUpdatingAutostart, setIsUpdatingAutostart] = useState(false)
   const [transcriptCleanupEnabled, setTranscriptCleanupEnabled] = useState(() => {
     try {
       return localStorage.getItem('vox.transcriptCleanupEnabled') !== 'false'
     } catch {
       return true
+    }
+  })
+  const [formattingEffort, setFormattingEffort] = useState<FormattingEffort>(() => {
+    try {
+      const saved = localStorage.getItem('vox.formattingEffort')
+      return saved === 'none' || saved === 'low' || saved === 'medium' ? saved : 'low'
+    } catch {
+      return 'low'
     }
   })
   const [faithfulModeEnabled, setFaithfulModeEnabled] = useState(() => {
@@ -161,11 +188,53 @@ export default function useVoxController() {
 
   useEffect(() => {
     try {
+      localStorage.setItem('vox.backgroundNotificationsEnabled', String(backgroundNotificationsEnabled))
+    } catch {
+      // Notification preference persistence is optional; keep the in-memory setting.
+    }
+  }, [backgroundNotificationsEnabled])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const initialized = localStorage.getItem('vox.autostartInitialized') === 'true'
+        if (!initialized) {
+          await enableAutostart()
+          try {
+            localStorage.setItem('vox.autostartInitialized', 'true')
+          } catch {
+            // Storage is optional.
+          }
+          if (!cancelled) setAutostartEnabled(true)
+          return
+        }
+        const enabled = await isAutostartEnabled()
+        if (!cancelled) setAutostartEnabled(enabled)
+      } catch {
+        // Keep default state in non-Tauri preview or if autostart is unavailable.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    try {
       localStorage.setItem('vox.transcriptCleanupEnabled', String(transcriptCleanupEnabled))
     } catch {
       // Keep the current session preference if local storage is unavailable.
     }
   }, [transcriptCleanupEnabled])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('vox.formattingEffort', formattingEffort)
+    } catch {
+      // Keep the selected formatting effort for the current session if storage is unavailable.
+    }
+  }, [formattingEffort])
 
   useEffect(() => {
     try {
@@ -214,8 +283,21 @@ export default function useVoxController() {
   }, [])
 
   useEffect(() => {
-    void refreshUsageData()
-  }, [refreshUsageData])
+    let cancelled = false
+    void invoke<UsageData>('get_usage_data')
+      .then((data) => {
+        if (cancelled) return
+        setUsageData(data)
+        setUsageError(null)
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        setUsageError(`Usage data could not be loaded: ${errorMessage(error)}`)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const recordUsageOutcome = useCallback(async (outcome: UsageSession['outcome'], detail: string | null = null) => {
     const pending = usageCompletionQueueRef.current[0] ?? activeUsageSessionRef.current
@@ -256,18 +338,208 @@ export default function useVoxController() {
     [],
   )
 
+  const dismissToast = useCallback((id: string) => {
+    setToasts((current) => current.filter((item) => item.id !== id))
+  }, [])
+
+  const notifyBackgroundError = useCallback(async (title: string, body: string) => {
+    if (!backgroundNotificationsEnabled) return
+    try {
+      const focused = await getCurrentWindow().isFocused().catch(() => document.hasFocus())
+      if (focused) return
+      let granted = await isPermissionGranted().catch(() => false)
+      if (!granted) {
+        granted = (await requestPermission().catch(() => 'denied')) === 'granted'
+      }
+      if (granted) {
+        sendNotification({ title, body })
+      }
+    } catch {
+      // OS notification delivery is best-effort and must never interrupt dictation state.
+    }
+  }, [backgroundNotificationsEnabled])
+
+  const pushToast = useCallback((kind: ToastKind, message: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    setToasts((current) => [...current.filter((item) => item.message !== message).slice(-2), { id, kind, message }])
+    const timeoutMs = kind === 'error' ? 7000 : 4500
+    window.setTimeout(() => {
+      setToasts((current) => current.filter((item) => item.id !== id))
+    }, timeoutMs)
+  }, [])
+
+  const toggleAutostart = useCallback(async (enabled: boolean) => {
+    setIsUpdatingAutostart(true)
+    try {
+      if (enabled) {
+        await enableAutostart()
+      } else {
+        await disableAutostart()
+      }
+      setAutostartEnabled(enabled)
+    } catch (error) {
+      pushToast('error', `Could not update startup setting: ${errorMessage(error)}`)
+    } finally {
+      setIsUpdatingAutostart(false)
+    }
+  }, [pushToast])
+
+  const hasInitializedOnlineRef = useRef(false)
+  const previousOnlineRef = useRef(isOnline)
+
+  const updateOnlineState = useCallback((nextOnline: boolean) => {
+    setIsOnline(nextOnline)
+    if (!hasInitializedOnlineRef.current) {
+      hasInitializedOnlineRef.current = true
+      previousOnlineRef.current = nextOnline
+      return
+    }
+    if (previousOnlineRef.current !== nextOnline) {
+      previousOnlineRef.current = nextOnline
+      if (nextOnline) {
+        pushToast('success', 'Back online. Dictation and settings are ready.')
+      } else {
+        pushToast('warning', 'Internet connection lost. Dictation is paused.')
+      }
+    }
+  }, [pushToast])
+
+  const recheckInternetConnection = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      updateOnlineState(false)
+      return false
+    }
+    setIsCheckingConnection(true)
+    try {
+      const reachable = await invoke<boolean>('check_internet_connection')
+      updateOnlineState(reachable)
+      return reachable
+    } catch {
+      const fallback = typeof navigator !== 'undefined' ? navigator.onLine : false
+      updateOnlineState(fallback)
+      return fallback
+    } finally {
+      setIsCheckingConnection(false)
+    }
+  }, [updateOnlineState])
+
+  useEffect(() => {
+    let cancelled = false
+    let timerId: number | undefined
+    let inFlight = false
+    let offlineAttempt = 0
+
+    const clearScheduled = () => {
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId)
+        timerId = undefined
+      }
+    }
+
+    const scheduleOfflineRetry = () => {
+      if (cancelled) return
+      clearScheduled()
+      const delayMs = Math.min(30_000, 3000 * 2 ** offlineAttempt)
+      offlineAttempt = Math.min(offlineAttempt + 1, 4)
+      timerId = window.setTimeout(() => {
+        if (!cancelled) void probeConnection()
+      }, delayMs)
+    }
+
+    const probeConnection = async () => {
+      if (cancelled || inFlight) return
+      inFlight = true
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          updateOnlineState(false)
+          scheduleOfflineRetry()
+          return
+        }
+        const reachable = await invoke<boolean>('check_internet_connection')
+        if (!cancelled) {
+          updateOnlineState(reachable)
+          if (reachable) {
+            offlineAttempt = 0
+            clearScheduled()
+          } else {
+            scheduleOfflineRetry()
+          }
+        }
+      } catch {
+        const fallback = typeof navigator !== 'undefined' ? navigator.onLine : false
+        if (!cancelled) {
+          updateOnlineState(fallback)
+          if (fallback) {
+            offlineAttempt = 0
+            clearScheduled()
+          } else {
+            scheduleOfflineRetry()
+          }
+        }
+      } finally {
+        inFlight = false
+      }
+    }
+
+    const handleOffline = () => {
+      if (!cancelled) {
+        offlineAttempt = 0
+        updateOnlineState(false)
+        scheduleOfflineRetry()
+      }
+    }
+    const handleOnline = () => {
+      if (!cancelled) {
+        offlineAttempt = 0
+        void probeConnection()
+      }
+    }
+    const handleWake = () => {
+      if (!cancelled && document.visibilityState === 'visible') {
+        void probeConnection()
+      }
+    }
+
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('focus', handleWake)
+    document.addEventListener('visibilitychange', handleWake)
+    void probeConnection()
+
+    return () => {
+      cancelled = true
+      clearScheduled()
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('focus', handleWake)
+      document.removeEventListener('visibilitychange', handleWake)
+    }
+  }, [updateOnlineState])
+
   const startCapture = useCallback(
     (source: CaptureSource) => {
       enqueueCaptureCommand(async () => {
         if (captureSourceRef.current !== null) return
 
+        if (!isOnline) {
+          const message = 'No internet connection. Reconnect to start dictation.'
+          setMicError(message)
+          pushToast('warning', message)
+          void notifyBackgroundError('Vox is offline', message)
+          return
+        }
+
         if (apiKeyConfigured !== true) {
-          setMicError(
+          const message =
             apiKeyConfigured === false
               ? 'Add your OpenAI API key in Settings before starting dictation.'
-              : 'Vox is still checking whether an OpenAI API key is configured.',
-          )
-          if (apiKeyConfigured === false) setCurrentView('settings')
+              : 'Vox is still checking whether an OpenAI API key is configured.'
+          setMicError(message)
+          pushToast('warning', message)
+          if (apiKeyConfigured === false) {
+            void notifyBackgroundError('OpenAI API key needed', 'Open Vox Settings to add your API key.')
+            setCurrentView('settings')
+          }
           return
         }
 
@@ -317,6 +589,7 @@ export default function useVoxController() {
             contextSessionId,
             defaultContextMode,
             polishTranscript: transcriptCleanupEnabled,
+            formattingEffort,
             personalVocabulary: transcriptCleanupEnabled && !faithfulModeEnabled ? personalVocabulary : [],
             faithfulMode: transcriptCleanupEnabled && faithfulModeEnabled,
           })
@@ -375,7 +648,7 @@ export default function useVoxController() {
         }
       })
     },
-    [apiKeyConfigured, automaticContextEnabled, browserScreenContextEnabled, defaultContextMode, dictationSoundsEnabled, enqueueCaptureCommand, faithfulModeEnabled, personalVocabulary, transcriptCleanupEnabled, usageData.appAttributionEnabled],
+    [apiKeyConfigured, automaticContextEnabled, browserScreenContextEnabled, defaultContextMode, dictationSoundsEnabled, enqueueCaptureCommand, faithfulModeEnabled, formattingEffort, isOnline, notifyBackgroundError, personalVocabulary, pushToast, transcriptCleanupEnabled, usageData.appAttributionEnabled],
   )
 
   const stopCapture = useCallback(
@@ -448,9 +721,20 @@ export default function useVoxController() {
           setTranscriptionStatus('finalizing')
           await invoke('commit_transcription')
         } catch (error) {
-          setMicError(errorMessage(error))
-          setTranscriptionError(errorMessage(error))
+          const message = errorMessage(error)
+          setMicError(message)
+          setTranscriptionError(message)
           setTranscriptionStatus('error')
+          pushToast('error', message)
+          const lower = message.toLowerCase()
+          const title = lower.includes('quota') || lower.includes('spend limit')
+            ? 'OpenAI quota reached'
+            : lower.includes('rejected') || lower.includes('401') || lower.includes('api key')
+              ? 'OpenAI API key rejected'
+              : lower.includes('microphone') || lower.includes('audio')
+                ? 'Microphone unavailable'
+                : 'Dictation failed'
+          void notifyBackgroundError(title, message)
           void invoke('set_dictation_overlay_state', { state: 'error' }).catch(() => undefined)
           setTimeout(() => {
             void invoke('hide_dictation_overlay').catch(() => undefined)
@@ -466,7 +750,7 @@ export default function useVoxController() {
         }
       })
     },
-    [dictationSoundsEnabled, enqueueCaptureCommand, recordUsageOutcome],
+    [dictationSoundsEnabled, enqueueCaptureCommand, notifyBackgroundError, pushToast, recordUsageOutcome],
   )
 
 
@@ -509,8 +793,17 @@ export default function useVoxController() {
 
     const apiKey = apiKeyInput.trim()
     if (!apiKey) {
-      setApiKeyError('Enter your OpenAI API key first.')
+      const msg = 'Enter your OpenAI API key first.'
+      setApiKeyError(msg)
       setApiKeyNotice(null)
+      pushToast('warning', msg)
+      return
+    }
+    if (!isOnline) {
+      const msg = 'No internet connection. Connect to verify and save your OpenAI API key.'
+      setApiKeyError(msg)
+      setApiKeyNotice(null)
+      pushToast('warning', msg)
       return
     }
 
@@ -521,11 +814,17 @@ export default function useVoxController() {
     try {
       await invoke('save_openai_api_key', { apiKey })
       setApiKeyConfigured(true)
+      setQuotaExhaustedMessage(null)
       setApiKeyInput('')
       setShowApiKey(false)
-      setApiKeyNotice('API key saved securely on this device.')
+      const msg = 'OpenAI API key verified and saved securely on this device.'
+      setApiKeyNotice(msg)
+      pushToast('success', msg)
     } catch (error) {
-      setApiKeyError(errorMessage(error))
+      const msg = errorMessage(error)
+      setApiKeyError(msg)
+      pushToast('error', msg)
+      void recheckInternetConnection()
     } finally {
       setIsSavingApiKey(false)
     }
@@ -541,11 +840,17 @@ export default function useVoxController() {
     try {
       await invoke('delete_openai_api_key')
       setApiKeyConfigured(false)
+      setQuotaExhaustedMessage(null)
       setApiKeyInput('')
       setShowApiKey(false)
-      setApiKeyNotice('Saved API key removed from this device.')
+      const msg = 'Saved API key removed from this device.'
+      setApiKeyNotice(msg)
+      pushToast('warning', msg)
     } catch (error) {
-      setApiKeyError(errorMessage(error))
+      const msg = errorMessage(error)
+      setApiKeyError(msg)
+      pushToast('error', msg)
+      void recheckInternetConnection()
     } finally {
       setIsRemovingApiKey(false)
     }
@@ -647,6 +952,8 @@ export default function useVoxController() {
             if (disposed) return
             setMicError(event.payload)
             setMicLevel(0)
+            pushToast('error', event.payload)
+            void notifyBackgroundError('Microphone unavailable', event.payload)
           }),
 
           listen<string>('push-to-talk', (event) => {
@@ -694,6 +1001,10 @@ export default function useVoxController() {
             if (disposed) return
             setTextInsertionResult(event.payload)
             const outcome = event.payload.status === 'error' ? 'insertion_failed' : event.payload.status
+            if (event.payload.status === 'error') {
+              pushToast('error', event.payload.message)
+              void notifyBackgroundError('Could not insert text', event.payload.message)
+            }
             void recordUsageOutcome(outcome, event.payload.status === 'error' ? event.payload.message : null)
           }),
 
@@ -713,6 +1024,20 @@ export default function useVoxController() {
             latestTranscriptionErrorRef.current = event.payload
             setTranscriptionError(event.payload)
             setTranscriptionStatus('error')
+            pushToast('error', event.payload)
+            const lower = event.payload.toLowerCase()
+            if (!lower.includes('quota') && !lower.includes('spend limit')) {
+              const title = lower.includes('rejected') || lower.includes('invalid_api_key')
+                ? 'OpenAI API key rejected'
+                : 'Dictation error'
+              void notifyBackgroundError(title, event.payload)
+            }
+          }),
+
+          listen<string>('openai-quota-exhausted', (event) => {
+            if (disposed) return
+            setQuotaExhaustedMessage(event.payload)
+            void notifyBackgroundError('OpenAI quota or spend limit reached', event.payload)
           }),
         ])
 
@@ -732,7 +1057,7 @@ export default function useVoxController() {
       disposed = true
       unlisteners.forEach((stop) => stop())
     }
-  }, [toggleShortcutCapture, stopCapture, cancelCapture, recordUsageOutcome])
+  }, [toggleShortcutCapture, stopCapture, cancelCapture, recordUsageOutcome, pushToast, notifyBackgroundError])
 
   const isListening = micActive
   const audioStrength = isListening ? Math.min(1, micLevel * 12) : 0
@@ -835,8 +1160,15 @@ export default function useVoxController() {
     removeApiKey,
     dictationSoundsEnabled,
     setDictationSoundsEnabled,
+    backgroundNotificationsEnabled,
+    setBackgroundNotificationsEnabled,
+    autostartEnabled,
+    isUpdatingAutostart,
+    toggleAutostart,
     transcriptCleanupEnabled,
     setTranscriptCleanupEnabled,
+    formattingEffort,
+    setFormattingEffort,
     faithfulModeEnabled,
     setFaithfulModeEnabled,
     automaticContextEnabled,
@@ -873,6 +1205,13 @@ export default function useVoxController() {
     isExportingWav,
     exportedWavPath,
     wavExportError,
+    isOnline,
+    isCheckingConnection,
+    recheckInternetConnection,
+    quotaExhaustedMessage,
+    dismissQuotaBanner: () => setQuotaExhaustedMessage(null),
+    toasts,
+    dismissToast,
     handleMicrophoneClick,
     copyTranscriptToClipboard,
     exportLastCaptureWav,
