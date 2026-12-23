@@ -31,6 +31,8 @@ Download the latest installer from [GitHub Releases](https://github.com/vaibhav0
 - **`Vox_0.1.0_x64-setup.exe`** (Recommended — NSIS per-user installer)
 - **`Vox_0.1.0_x64_en-US.msi`** (MSI installer)
 
+> **Note:** `v0.1.0` builds are currently unsigned while code signing via [SignPath.io](https://signpath.io) (**SignPath Foundation**) is being set up.
+
 Launch Vox, open **Settings**, and save your own OpenAI API key (`platform.openai.com/api-keys`).
 
 ---
